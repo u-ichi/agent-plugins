@@ -213,6 +213,12 @@ func TestUnconfiguredAndInit(t *testing.T) {
 	absent(t, f.state+"/repo")
 	absent(t, f.state+"/project-dir")
 	equal(t, read(t, previous), "前の指示\n")
+
+	f.init(leaf)
+	beforeInit := f.state + "/before-init.md"
+	put(t, beforeInit, "切り替え前の指示\n")
+	equal(t, f.cli(0, "", "init", "--remove"), "前の版: "+previous+"\n切り替え前: "+beforeInit+"\n")
+	equal(t, read(t, beforeInit), "切り替え前の指示\n")
 }
 
 func TestInitCurrent(t *testing.T) {
@@ -224,6 +230,7 @@ func TestInitCurrent(t *testing.T) {
 		absent(t, f.state+"/repo")
 		absent(t, f.state+"/project-dir")
 		absent(t, f.state+"/current.md")
+		absent(t, f.state+"/before-init.md")
 	}
 
 	const instructions = " 今の指示\r\n\n"
@@ -231,9 +238,20 @@ func TestInitCurrent(t *testing.T) {
 	put(t, path, instructions)
 	f.cli(0, "", "init", "--repo", repoName, "--project", leaf, "--current", path)
 	equal(t, read(t, f.state+"/current.md"), instructions)
+	equal(t, read(t, f.state+"/before-init.md"), instructions)
 	f.cli(2, "", "init", "--remove", "--current", path)
 	equal(t, read(t, f.state+"/repo"), repoName+"\n")
 	equal(t, read(t, f.state+"/project-dir"), leaf+"\n")
+
+	second := f.root + "/second.md"
+	put(t, second, "二回目の指示\n")
+	f.cli(0, "", "init", "--repo", repoName, "--project", leaf, "--current", second)
+	equal(t, read(t, f.state+"/current.md"), "二回目の指示\n")
+	equal(t, read(t, f.state+"/before-init.md"), instructions)
+	f.cli(1, "", "init", "--repo", repoName, "--project", leaf, "--current", f.root+"/empty.md")
+	equal(t, read(t, f.state+"/before-init.md"), instructions)
+	equal(t, f.cli(0, "", "init", "--remove"), "切り替え前: "+f.state+"/before-init.md\n")
+	equal(t, read(t, f.state+"/before-init.md"), instructions)
 }
 
 func TestRequests(t *testing.T) {
@@ -296,6 +314,7 @@ func TestHooks(t *testing.T) {
 	equal(t, read(t, f.state+"/current.md"), next)
 	equal(t, read(t, f.state+"/applied-sha"), mustGit(t, f.bare, "rev-parse", "--short=7", "main"))
 	absent(t, f.state+"/previous.md")
+	put(t, f.state+"/before-init.md", "切り替え前\n")
 
 	replacement := next + "\n"
 	put(t, f.state+"/next.md", replacement)
@@ -303,6 +322,7 @@ func TestHooks(t *testing.T) {
 		f.cli(0, event(tool, " "+replacement+"\n"), "hook", "config-sync")
 		equal(t, read(t, f.state+"/current.md"), replacement)
 		equal(t, read(t, f.state+"/previous.md"), next)
+		equal(t, read(t, f.state+"/before-init.md"), "切り替え前\n")
 	}
 
 	path := os.Getenv("HOME") + "/.claude/settings.json"

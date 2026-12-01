@@ -151,9 +151,23 @@ func run(args []string) (int, error) {
 			if err == nil && info.Mode().IsRegular() {
 				fmt.Printf("前の版: %s\n", previous)
 			}
+			beforeInit := filepath.Join(dir, "before-init.md")
+			info, err = os.Stat(beforeInit)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return 1, err
+			}
+			if err == nil && info.Mode().IsRegular() {
+				fmt.Printf("切り替え前: %s\n", beforeInit)
+			}
 			return 0, nil
 		}
 		if current != nil {
+			if _, err = os.Lstat(filepath.Join(dir, "before-init.md")); errors.Is(err, os.ErrNotExist) {
+				err = s.write("before-init.md", string(current))
+			}
+			if err != nil {
+				return 1, err
+			}
 			if err = s.write("current.md", string(current)); err != nil {
 				return 1, err
 			}
