@@ -1,0 +1,71 @@
+name: projects-core release
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - plugins/projects-core/go/**
+      - plugins/projects-core/tools/projects-core
+      - .github/workflows/projects-core-release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# ブランチごとに分ける。1つの group にすると、待っている run が後の push の run に
+# 置き換えられて cancel され、main の hash の release が作られないことがあるため。
+concurrency:
+  group: projects-core-release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.24.x
+      - name: Test
+        run: go -C plugins/projects-core/go test ./...
+      - name: Compute source hash
+        id: hash
+        run: echo "hash=$(sh plugins/projects-core/tools/projects-core --source-hash)" >> "$GITHUB_OUTPUT"
+      - name: Check existing release
+        id: exists
+        run: |
+          if gh release view "projects-core-${{ steps.hash.outputs.hash }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build
+        if: steps.exists.outputs.exists == 'false'
+        working-directory: plugins/projects-core/go
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          for t in linux/amd64 linux/arm64 darwin/arm64; do
+            GOOS=${t%/*} GOARCH=${t#*/} go build -o "$RUNNER_TEMP/dist/projects-core-${t%/*}-${t#*/}" ./cmd/projects-core
+          done
+          cd "$RUNNER_TEMP/dist"
+          sha256sum projects-core-linux-amd64 projects-core-linux-arm64 projects-core-darwin-arm64 > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create release
+        if: steps.exists.outputs.exists == 'false'
+        env:
+          HASH: ${{ steps.hash.outputs.hash }}
+        run: |
+          flag=--prerelease
+          [ "$GITHUB_REF" = "refs/heads/main" ] && flag=
+          gh release create "projects-core-$HASH" $flag \
+            --target "$GITHUB_SHA" \
+            --title "projects-core $HASH" \
+            --notes "projects-core built from plugins/projects-core/go at $GITHUB_SHA" \
+            "$RUNNER_TEMP"/dist/projects-core-linux-amd64 \
+            "$RUNNER_TEMP"/dist/projects-core-linux-arm64 \
+            "$RUNNER_TEMP"/dist/projects-core-darwin-arm64 \
+            "$RUNNER_TEMP"/dist/SHA256SUMS \
+            || gh release view "projects-core-$HASH" --json assets -q ".assets[].name" | grep -qx SHA256SUMS
