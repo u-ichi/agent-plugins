@@ -21,6 +21,11 @@
       "name": "claude-compact-restore",
       "source": "./plugins/claude-compact-restore",
       "description": "Claude Code の compact で起きる、原因の違う2つの問題に対処する plugin で、compact の仕様で要約の言い換えだけになる claude.ai のプロジェクト（Claude Projects）のプロジェクト指示の全文（会話の最初のメッセージから取る）と、全文を読んだ plugin の Markdown の今の本文を戻し、プロセスの再開をはさんだ compact の後に Claude Code の不具合で付け直されない skill について、Skill ツールでの呼び直しを求める。設定は要らず、入れて有効にするだけで動き、プロジェクト指示を戻すのは claude.ai のプロジェクトから動くセッションだけで、ほかはどの Claude Code でも動く。"
+    },
+    {
+      "name": "projects-core",
+      "source": "./plugins/projects-core",
+      "description": "Claude Projects のプロジェクト指示と auto mode の許可表を自分の GitHub の設定リポジトリから同期する plugin。設定リポジトリは AGENTS.md の慣習どおりの多段の構成で書き、パス上の AGENTS.md を上から順につないでプロジェクト指示にする。初期設定をしたプロジェクトだけで動く。"
     }
   ]
 }

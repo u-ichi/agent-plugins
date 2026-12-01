@@ -1,0 +1,168 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type state struct{ dir, repo, project string }
+
+func (s state) read(name string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(s.dir, name))
+	return string(data), err
+}
+
+func (s state) optional(name string) (string, error) {
+	v, e := s.read(name)
+	if errors.Is(e, os.ErrNotExist) {
+		return "", nil
+	}
+	return v, e
+}
+
+func (s state) write(name, value string) error {
+	f, err := os.CreateTemp(s.dir, ".write-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(value)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), filepath.Join(s.dir, name))
+}
+
+var sourceSHA = regexp.MustCompile(`(?m)^(原文: [^@\s]+@)[0-9a-fA-F]{7,40}(（)`)
+
+func same(a, b string) bool {
+	return sourceSHA.ReplaceAllString(a, "${1}${2}") == sourceSHA.ReplaceAllString(b, "${1}${2}")
+}
+
+func (s state) unchanged(ref string) bool {
+	current, err := s.read("current.md")
+	if err != nil {
+		return false
+	}
+	c, err := findRepo(s.repo, true)
+	if err != nil {
+		return false
+	}
+	defer c.close()
+	sha, err := git(c.dir, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return false
+	}
+	next, _, err := assemble(s.repo, s.project, "0000000", fromGit(c.dir, strings.TrimSpace(sha)))
+	return err == nil && same(current, next)
+}
+
+type requestRecord struct {
+	SHA     string
+	At      time.Time
+	Retried bool
+	Limit   bool
+}
+
+func (s state) reflect() (string, error) {
+	c, err := findRepo(s.repo, true)
+	if err != nil {
+		return "", err
+	}
+	defer c.close()
+	if _, err = git(c.dir, "fetch", "-q", "--depth=200", "origin", "main"); err != nil {
+		return "", err
+	}
+	ref, err := git(c.dir, "rev-parse", "--short=7", mainRef)
+	if err != nil {
+		return "", err
+	}
+	sha := strings.TrimSpace(ref)
+	next, paths, err := assemble(s.repo, s.project, sha, fromGit(c.dir, sha))
+	if err != nil {
+		return "", err
+	}
+	if err = s.write("next.md", next); err != nil {
+		return "", err
+	}
+	current, err := s.optional("current.md")
+	if err != nil {
+		return "", err
+	}
+	if same(next, current) {
+		return "反映 変わりなし " + sha, s.write("applied-sha", sha)
+	}
+	applied, err := s.optional("applied-sha")
+	if err != nil {
+		return "", err
+	}
+	applied = strings.TrimSpace(applied)
+	raw, err := s.optional("requested")
+	if err != nil {
+		return "", err
+	}
+	var rec requestRecord
+	if raw != "" {
+		if err = json.Unmarshal([]byte(raw), &rec); err != nil {
+			return "", err
+		}
+	}
+	now := time.Now().UTC()
+	status := "反映 " + sha + "（依頼した）"
+	var message string
+	if len(next) > 16000 {
+		status = "反映 上限超え"
+		if rec.SHA == sha && rec.Limit {
+			return status, nil
+		}
+		message = strings.NewReplacer("{sha}", sha, "{bytes}", strconv.Itoa(len(next))).Replace(limitNote)
+		rec = requestRecord{SHA: sha, At: now, Limit: true}
+	} else {
+		retry := rec.SHA == sha && !rec.Limit
+		if retry {
+			age := now.Sub(rec.At)
+			if age < 3*time.Hour || applied == sha {
+				return "反映 " + sha + " 依頼済み", nil
+			}
+			if rec.Retried || age >= 6*time.Hour {
+				if applied == "" {
+					applied = "なし"
+				}
+				return fmt.Sprintf("失敗: %s の置き換えを確認できない（applied-sha は %s）", sha, applied), nil
+			}
+		}
+		revision, count := sha, "-1"
+		if applied != "" {
+			if _, e := git(c.dir, "cat-file", "-e", applied+"^{commit}"); e == nil {
+				revision, count = applied+".."+sha, "-5"
+			}
+		}
+		args := []string{"--literal-pathspecs", "log", "--format=%h %s", count, revision, "--"}
+		log, err := git(c.dir, append(args, paths...)...)
+		if err != nil {
+			return "", err
+		}
+		log = strings.ReplaceAll(strings.TrimSpace(log), "\n", "、")
+		if log == "" {
+			log = sha
+		}
+		message = strings.NewReplacer("{sha}", sha, "{next}", filepath.Join(s.dir, "next.md"), "{log}", log).Replace(requestText)
+		rec = requestRecord{SHA: sha, At: now, Retried: retry}
+	}
+	record, err := json.Marshal(rec)
+	if err != nil {
+		return "", err
+	}
+	return status + "\n" + message, s.write("requested", string(record))
+}

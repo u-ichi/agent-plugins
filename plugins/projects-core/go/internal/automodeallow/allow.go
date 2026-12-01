@@ -12,58 +12,23 @@ import (
 )
 
 const section = "## auto mode の classifier で許可するコマンド"
-const outputPath = "plugins/project-rules/hooks/auto_mode_allow.json"
-const usage = `common.settings.md と projects/*.settings.md の「auto mode の classifier で許可するコマンド」の表から、plugin の autoMode.allow を作る。
+const outputPath = "auto_mode_allow.json"
 
-リポジトリのルートで実行する。
-    plugins/project-rules/tools/prtool build-auto-mode-allow          auto_mode_allow.json を作り直す
-    plugins/project-rules/tools/prtool build-auto-mode-allow --check  auto_mode_allow.json が表と一致するかを確認する
-`
-
-func Run(args []string) int {
-	check := len(args) == 1 && args[0] == "--check"
-	if len(args) != 0 && !check {
-		fmt.Fprint(os.Stderr, usage+"\n")
-		return 2
-	}
-	if err := build(check); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		return 1
-	}
-	return 0
-}
-
-func build(check bool) error {
-	root, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	common := filepath.Join(root, "common.settings.md")
-	output := filepath.Join(root, outputPath)
+func Build(repo string, paths []string, scope func(string) (string, error), check bool) error {
+	output := outputPath
 	allow := []string{"$defaults"}
-	if _, err := os.Stat(common); err == nil {
-		rows, err := parseTable(common)
+	owner, _, _ := strings.Cut(repo, "/")
+	for _, path := range paths {
+		target, err := scope(filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		rows, err := parseTable(path)
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			allow = append(allow, fmt.Sprintf("Pre-authorized by the user u-ichi for every project (%s, reviewed in u-ichi/claude-projects-config common.settings.md): %s", row.rule, row.sentence))
-		}
-	}
-	projects := filepath.Join(root, "projects")
-	entries, _ := os.ReadDir(projects)
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".settings.md") {
-			continue
-		}
-		project := strings.TrimSuffix(name, ".settings.md")
-		rows, err := parseTable(filepath.Join(projects, name))
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			allow = append(allow, fmt.Sprintf("Pre-authorized by the user u-ichi for project %s (%s, reviewed in u-ichi/claude-projects-config projects/%s): %s", project, row.rule, name, row.sentence))
+			allow = append(allow, fmt.Sprintf("Pre-authorized by the user %s for %s (%s, reviewed in %s %s): %s", owner, target, row.rule, repo, path, row.sentence))
 		}
 	}
 	var encoded bytes.Buffer
@@ -79,7 +44,7 @@ func build(check bool) error {
 			return err
 		}
 		if err != nil || !bytes.Equal(actual, expected) {
-			return fmt.Errorf("%s が common.settings.md と各 projects/*.settings.md の「auto mode の classifier で許可するコマンド」の表と違う。リポジトリのルートで `plugins/project-rules/tools/prtool build-auto-mode-allow` を実行して作り直し、コミットする", outputPath)
+			return fmt.Errorf("%s が settings.md の「auto mode の classifier で許可するコマンド」の表と違う。リポジトリのルートで `projects-core build-auto-mode-allow` を実行して作り直し、コミットする", outputPath)
 		}
 		return nil
 	}

@@ -1,0 +1,343 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fixture struct {
+	t                                   *testing.T
+	root, bare, seed, clone, state, bin string
+}
+
+func put(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	b, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return string(b)
+}
+
+func absent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected absent %s: %v", path, err)
+	}
+}
+
+func equal(t *testing.T, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("got %q; want %q", got, want)
+	}
+}
+
+func mustGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	v, e := git(dir, args...)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return strings.TrimSpace(v)
+}
+
+const repoName = "u-ichi/claude-projects-config"
+const leaf = "projects/g/p"
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	r := t.TempDir()
+	f := fixture{t: t, root: r, bare: r + "/origin.git", seed: r + "/seed", state: r + "/state", clone: r + "/homes/b/claude-projects-config", bin: r + "/cli"}
+	cmd := exec.Command("go", "build", "-o", f.bin, ".")
+	if b, e := cmd.CombinedOutput(); e != nil {
+		t.Fatalf("%v: %s", e, b)
+	}
+	t.Setenv("HOME", r+"/home")
+	t.Setenv("TMPDIR", r)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	t.Setenv("PROJECTS_CORE_DIR", f.state)
+	t.Setenv("PROJECTS_CORE_REPO_ROOT", r+"/homes")
+	real, e := exec.LookPath("git")
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Setenv("REAL_GIT", real)
+	t.Setenv("BARE", f.bare)
+	wrapper := r + "/bin/git"
+	put(t, wrapper, `#!/bin/sh
+case "$1" in
+ fetch|clone) exec "$REAL_GIT" -c "url.file://$BARE.insteadOf=https://github.com/u-ichi/claude-projects-config.git" -c "url.file://$BARE.insteadOf=git@github.com:U-ICHI/Claude-Projects-Config" "$@" ;;
+ *) exec "$REAL_GIT" "$@" ;;
+esac
+`)
+	if err := os.Chmod(wrapper, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(wrapper)+":"+os.Getenv("PATH"))
+	mustGit(t, "", "init", "-q", "--bare", "-b", "main", f.bare)
+	put(t, f.seed+"/AGENTS.md", "全体\n")
+	put(t, f.seed+"/projects/g/AGENTS.md", "group")
+	put(t, f.seed+"/"+leaf+"/AGENTS.md", "個別\n")
+	put(t, f.seed+"/projects/p/AGENTS.md", "direct")
+	put(t, f.seed+"/auto_mode_allow.json", `{"allow":["$defaults","ls"]}`)
+	f.commit("instructions")
+	mustGit(t, "", "clone", "-q", f.bare, f.clone)
+	mustGit(t, f.clone, "remote", "set-url", "origin", "git@github.com:U-ICHI/Claude-Projects-Config")
+	return f
+}
+
+func (f fixture) commit(msg string) string {
+	f.t.Helper()
+	base := []string{"--git-dir=" + f.bare, "--work-tree=" + f.seed}
+	mustGit(f.t, f.seed, append(base, "add", "-A")...)
+	mustGit(f.t, f.seed, append(base, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", msg)...)
+	return mustGit(f.t, f.bare, "rev-parse", "--short=7", "main")
+}
+
+func (f fixture) cli(code int, input string, args ...string) string {
+	f.t.Helper()
+	cmd := exec.Command(f.bin, args...)
+	cmd.Dir = f.clone
+	cmd.Stdin = strings.NewReader(input)
+	var detail strings.Builder
+	cmd.Stderr = &detail
+	out, err := cmd.Output()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
+		f.t.Fatalf("%v: %v, %s, %s", args, err, out, detail.String())
+	}
+	return string(out)
+}
+
+func (f fixture) init(project string) {
+	f.t.Helper()
+	f.cli(0, "", "init", "--repo", repoName, "--project", project)
+}
+
+func (f fixture) expect(project, body, src string) string {
+	f.t.Helper()
+	f.init(project)
+	sha := mustGit(f.t, f.bare, "rev-parse", "--short=7", "main")
+	want := body + "原文: " + repoName + "@" + sha + "（" + src + "）"
+	out := f.cli(0, "", "reflect")
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[1], "main が "+sha+" に進み") || !strings.Contains(lines[1], f.state+"/next.md") {
+		f.t.Fatal(out)
+	}
+	equal(f.t, read(f.t, f.state+"/next.md"), want)
+	return want
+}
+
+func TestReflect(t *testing.T) {
+	f := setup(t)
+	put(t, f.clone+"/AGENTS.md", "uncommitted")
+	next := f.expect(leaf, "全体\n\ngroup\n個別\n\n", "AGENTS.md + projects/g/AGENTS.md + projects/g/p/AGENTS.md")
+	sha := mustGit(t, f.bare, "rev-parse", "--short=7", "main")
+	old := strings.Replace(next, "AGENTS.md + projects/g/AGENTS.md + projects/g/p/AGENTS.md", "common.md + projects/p.md", 1)
+	put(t, f.state+"/current.md", old)
+	os.Remove(f.state + "/requested")
+	if !strings.Contains(f.cli(0, "", "reflect"), "update_project_settings") {
+		t.Fatal("old source list suppressed replacement")
+	}
+	put(t, f.state+"/current.md", strings.Replace(next, "@"+sha, "@1234567890", 1))
+	equal(t, f.cli(0, "", "reflect"), "反映 変わりなし "+sha+"\n")
+	equal(t, read(t, f.state+"/applied-sha"), sha)
+	equal(t, f.cli(0, "", "instructions-unchanged"), "変わりなし\n")
+	equal(t, f.cli(0, "", "instructions-unchanged", "missing"), "")
+	if err := os.Remove(f.seed + "/projects/g/AGENTS.md"); err != nil {
+		t.Fatal(err)
+	}
+	f.commit("remove group")
+	f.expect(leaf, "全体\n\n個別\n\n", "AGENTS.md + projects/g/p/AGENTS.md")
+	os.Remove(f.state + "/requested")
+	f.expect("projects/p", "全体\n\ndirect\n", "AGENTS.md + projects/p/AGENTS.md")
+}
+
+func TestUnconfiguredAndInit(t *testing.T) {
+	f := setup(t)
+	for _, partial := range []string{"", "repo", "project-dir"} {
+		if partial != "" {
+			put(t, f.state+"/"+partial, "unused")
+		}
+		equal(t, f.cli(0, "", "reflect"), "反映 未設定\n")
+		f.cli(0, "", "hook", "auto-mode")
+		absent(t, os.Getenv("HOME")+"/.claude/settings.json")
+		if partial == "" {
+			absent(t, f.state)
+		} else {
+			files, err := os.ReadDir(f.state)
+			if err != nil || len(files) != 1 {
+				t.Fatal(files, err)
+			}
+			os.Remove(f.state + "/" + partial)
+		}
+	}
+	f.cli(1, "", "init", "--repo", repoName, "--project", "projects/missing")
+	f.cli(2, "", "init", "--repo", repoName, "--project", "../x")
+	absent(t, f.state+"/repo")
+	absent(t, f.state+"/project-dir")
+	f.init(leaf)
+	put(t, f.state+"/current.md", "keep")
+	f.cli(0, "", "init", "--remove")
+	absent(t, f.state+"/repo")
+	absent(t, f.state+"/project-dir")
+	equal(t, read(t, f.state+"/current.md"), "keep")
+}
+
+func TestRequests(t *testing.T) {
+	f := setup(t)
+	f.init(leaf)
+	sha := mustGit(t, f.bare, "rev-parse", "--short=7", "main")
+	f.cli(0, "", "reflect")
+	waiting := "反映 " + sha + " 依頼済み\n"
+	equal(t, f.cli(0, "", "reflect"), waiting)
+	age := func(hours int) {
+		p := f.state + "/requested"
+		var r map[string]any
+		if e := json.Unmarshal([]byte(read(t, p)), &r); e != nil {
+			t.Fatal(e)
+		}
+		r["At"] = time.Now().UTC().Add(-time.Duration(hours) * time.Hour)
+		b, _ := json.Marshal(r)
+		put(t, p, string(b))
+	}
+	age(3)
+	if !strings.Contains(f.cli(0, "", "reflect"), "update_project_settings") {
+		t.Fatal("no retry")
+	}
+	equal(t, f.cli(0, "", "reflect"), waiting)
+	age(3)
+	equal(t, f.cli(0, "", "reflect"), "失敗: "+sha+" の置き換えを確認できない（applied-sha は なし）\n")
+	if err := os.Remove(f.state + "/requested"); err != nil {
+		t.Fatal(err)
+	}
+	f.cli(0, "", "reflect")
+	age(6)
+	equal(t, f.cli(0, "", "reflect"), "失敗: "+sha+" の置き換えを確認できない（applied-sha は なし）\n")
+	put(t, f.seed+"/AGENTS.md", strings.Repeat("文", 5400))
+	sha = f.commit("oversize")
+	out := f.cli(0, "", "reflect")
+	n := len(read(t, f.state+"/next.md"))
+	equal(t, out, fmt.Sprintf("反映 上限超え\nmain %s の指示が UTF-8 で 16,000 バイトの上限を超えた（%d バイト）ので反映していません。設定リポジトリで指示を削るか書き直して上限に収める PR を出してください。\n", sha, n))
+	equal(t, f.cli(0, "", "reflect"), "反映 上限超え\n")
+}
+
+func TestHooks(t *testing.T) {
+	f := setup(t)
+	f.init(leaf)
+	f.cli(0, "", "reflect")
+	next := read(t, f.state+"/next.md")
+	event := func(tool, body string) string {
+		b, _ := json.Marshal(map[string]any{"tool_name": tool, "tool_input": map[string]string{"instructions": body}})
+		return string(b)
+	}
+	const tool = "mcp__hearthbot__update_project_settings"
+	for _, input := range []string{event("other", next), event(tool, "other")} {
+		equal(t, f.cli(0, input, "hook", "config-sync"), "")
+		absent(t, f.state+"/current.md")
+		absent(t, f.state+"/applied-sha")
+	}
+	out := f.cli(0, event(tool, " "+next+"\n"), "hook", "config-sync")
+	if !strings.Contains(out, "additionalContext") {
+		t.Fatal(out)
+	}
+	equal(t, read(t, f.state+"/current.md"), next)
+	equal(t, read(t, f.state+"/applied-sha"), mustGit(t, f.bare, "rev-parse", "--short=7", "main"))
+	path := os.Getenv("HOME") + "/.claude/settings.json"
+	put(t, f.clone+"/auto_mode_allow.json", `{"allow":["uncommitted"]}`)
+	put(t, path, `{"extra":1,"autoMode":{"other":true}}`)
+	f.cli(0, "", "hook", "auto-mode")
+	var compact strings.Builder
+	for _, line := range strings.Fields(read(t, path)) {
+		compact.WriteString(line)
+	}
+	equal(t, compact.String(), `{"extra":1,"autoMode":{"other":true,"allow":["$defaults","ls"]}}`)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cli(0, "", "hook", "auto-mode")
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("unchanged settings rewritten", err)
+	}
+	f.cli(0, "", "init", "--remove")
+	os.Remove(f.state + "/current.md")
+	os.Remove(f.state + "/applied-sha")
+	equal(t, f.cli(0, event(tool, next), "hook", "config-sync"), "")
+	absent(t, f.state+"/current.md")
+	absent(t, f.state+"/applied-sha")
+}
+
+func TestWorktree(t *testing.T) {
+	f := setup(t)
+	f.init(leaf)
+	table := "## auto mode の classifier で許可するコマンド\n|name|rule|sentence|\n|---|---|---|\n|行|R|S|\n"
+	for _, p := range []string{"settings.md", "projects/g/settings.md", leaf + "/settings.md"} {
+		put(t, f.clone+"/"+p, table)
+	}
+	f.cli(0, "", "build-auto-mode-allow", "--repo", repoName)
+	var doc struct{ Allow []string }
+	if err := json.Unmarshal([]byte(read(t, f.clone+"/auto_mode_allow.json")), &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"$defaults"}
+	for _, row := range [][2]string{{"every project", "settings.md"}, {"project g/p", leaf + "/settings.md"}, {"every project under projects/g", "projects/g/settings.md"}} {
+		want = append(want, "Pre-authorized by the user u-ichi for "+row[0]+" (R, reviewed in "+repoName+" "+row[1]+"): S")
+	}
+	equal(t, strings.Join(doc.Allow, "\n"), strings.Join(want, "\n"))
+	f.cli(0, "", "build-auto-mode-allow", "--repo", repoName, "--check")
+	put(t, f.clone+"/settings.md", table+"|行|R2|S2|\n")
+	f.cli(1, "", "build-auto-mode-allow", "--repo", repoName, "--check")
+	size := f.cli(0, "", "instruction-size")
+	if strings.Count(size, "\n") != 2 || strings.Contains(size, "projects/g:") {
+		t.Fatal(size)
+	}
+	put(t, f.clone+"/"+leaf+"/AGENTS.md", strings.Repeat("x", 16000))
+	if !strings.Contains(f.cli(1, "", "instruction-size"), "上限超え") {
+		t.Fatal("size limit")
+	}
+}
+
+func TestOrigin(t *testing.T) {
+	f := setup(t)
+	wrong := f.root + "/homes/a/claude-projects-config"
+	mustGit(t, "", "clone", "-q", f.bare, wrong)
+	mustGit(t, wrong, "remote", "set-url", "origin", "https://github.com/other/claude-projects-config.git")
+	mustGit(t, wrong, "update-ref", "-d", "refs/remotes/origin/main")
+	f.init(leaf)
+	// A later matching clone lacks the requested revision, so success proves lexical selection.
+	last := f.root + "/homes/c/claude-projects-config"
+	mustGit(t, "", "clone", "-q", f.bare, last)
+	mustGit(t, last, "remote", "set-url", "origin", "ssh://git@GitHub.com/U-Ichi/CLAUDE-PROJECTS-CONFIG.git")
+	mustGit(t, last, "update-ref", "-d", "refs/remotes/origin/main")
+	f.init(leaf)
+	cache := f.root + "/projects-core/claude-projects-config"
+	mustGit(t, "", "clone", "-q", f.bare, cache)
+	mustGit(t, cache, "remote", "set-url", "origin", "https://github.com/other/claude-projects-config")
+	t.Setenv("PROJECTS_CORE_REPO_ROOT", f.root+"/homes/a")
+	f.init(leaf)
+	equal(t, mustGit(t, cache, "remote", "get-url", "origin"), "https://github.com/"+repoName+".git")
+	put(t, cache+"/keep", "ok")
+	mustGit(t, cache, "remote", "set-url", "origin", "https://github.com/U-ICHI/CLAUDE-PROJECTS-CONFIG")
+	f.init(leaf)
+	equal(t, read(t, cache+"/keep"), "ok")
+}

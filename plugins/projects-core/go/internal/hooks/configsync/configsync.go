@@ -13,13 +13,9 @@ import (
 	"unicode/utf8"
 )
 
-var source = regexp.MustCompile(`(?m)^原文: u-ichi/claude-projects-config@([0-9a-f]{7,40})`)
-var newlines = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+var source = regexp.MustCompile(`(?m)^原文: [^@\s]+@([0-9a-f]{7,40})`)
 
-func Run() int {
-	if os.Getenv("CLAUDE_CODE_PROJECTS_SESSION") != "1" {
-		return 0
-	}
+func Run(dir string) int {
 	var event struct {
 		Tool  string `json:"tool_name"`
 		Input struct {
@@ -31,7 +27,7 @@ func Run() int {
 		return 0
 	}
 
-	if err := record(event.Input.Instructions); err != nil {
+	if err := record(dir, event.Input.Instructions); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -44,11 +40,7 @@ func strip(text string) string {
 	})
 }
 
-func record(sent string) error {
-	dir, set := os.LookupEnv("CONFIG_SYNC_DIR")
-	if !set {
-		dir = "/mnt/project-files/config-sync"
-	}
+func record(dir, sent string) error {
 	next := filepath.Join(dir, "next.md")
 	if info, err := os.Stat(next); err != nil || !info.Mode().IsRegular() {
 		return nil
@@ -60,7 +52,7 @@ func record(sent string) error {
 	if !utf8.Valid(raw) {
 		return errors.New(next + ": invalid UTF-8")
 	}
-	text := newlines.Replace(string(raw))
+	text := string(raw)
 	if strip(sent) != strip(text) {
 		return nil
 	}
@@ -68,8 +60,8 @@ func record(sent string) error {
 		return err
 	}
 	note := "current.md は書いたが、next.md に `原文:` の行が無いので applied-sha は書かなかった。"
-	if match := source.FindStringSubmatch(text); match != nil {
-		sha := match[1]
+	if matches := source.FindAllStringSubmatch(text, -1); len(matches) > 0 {
+		sha := matches[len(matches)-1][1]
 		if err := os.WriteFile(filepath.Join(dir, "applied-sha"), []byte(sha), 0666); err != nil {
 			return err
 		}

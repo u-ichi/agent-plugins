@@ -1,0 +1,208 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"syscall"
+	"unicode/utf8"
+)
+
+const mainRef = "origin/main"
+
+var slug = regexp.MustCompile(`^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$`)
+
+func validRepo(repo string) bool {
+	_, name, _ := strings.Cut(repo, "/")
+	return slug.MatchString(repo) && name != "." && name != ".."
+}
+
+func validProject(project string) bool {
+	return strings.HasPrefix(project, "projects/") && filepath.Clean(project) == project && !strings.Contains(project, "..") && !strings.ContainsAny(project, "\r\n")
+}
+
+func git(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var detail bytes.Buffer
+	cmd.Stderr = &detail
+	out, err := cmd.Output()
+	if err != nil && detail.Len() > 0 {
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(detail.String()))
+	}
+	return string(out), err
+}
+
+func origin(dir string) string {
+	raw, err := git(dir, "remote", "get-url", "origin")
+	if err != nil {
+		return ""
+	}
+	raw = strings.TrimSpace(raw)
+	var path string
+	if strings.HasPrefix(strings.ToLower(raw), "git@github.com:") {
+		path = raw[len("git@github.com:"):]
+	} else {
+		u, err := url.Parse(raw)
+		if err != nil || !strings.EqualFold(u.Host, "github.com") || (u.Scheme != "https" && u.Scheme != "ssh") {
+			return ""
+		}
+		path = strings.TrimPrefix(u.Path, "/")
+	}
+	path = strings.TrimSuffix(path, ".git")
+	if !validRepo(path) {
+		return ""
+	}
+	return path
+}
+
+func matches(dir, repo string) bool {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		return false
+	}
+	return strings.EqualFold(origin(dir), repo)
+}
+
+func lockDir(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+type checkout struct {
+	dir  string
+	lock *os.File
+}
+
+func (c checkout) close() {
+	if c.lock != nil {
+		c.lock.Close()
+	}
+}
+
+func findRepo(repo string, clone bool) (checkout, error) {
+	_, name, _ := strings.Cut(repo, "/")
+	roots, err := filepath.Glob(env("PROJECTS_CORE_REPO_ROOT", "/home/*"))
+	if err != nil {
+		return checkout{}, err
+	}
+	var found []string
+	for _, root := range roots {
+		parents := []string{root}
+		entries, _ := os.ReadDir(root)
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), ".") {
+				parents = append(parents, filepath.Join(root, e.Name()))
+			}
+		}
+		for _, parent := range parents {
+			entries, _ := os.ReadDir(parent)
+			for _, e := range entries {
+				if strings.EqualFold(e.Name(), name) {
+					p := filepath.Join(parent, e.Name())
+					if matches(p, repo) {
+						found = append(found, p)
+					}
+				}
+			}
+		}
+	}
+	if len(found) > 0 {
+		sort.Strings(found)
+		return checkout{dir: found[0]}, nil
+	}
+	cache := filepath.Join(os.TempDir(), "projects-core")
+	path := filepath.Join(cache, name)
+	if clone {
+		if err := os.MkdirAll(cache, 0700); err != nil {
+			return checkout{}, err
+		}
+	}
+	lock, err := lockDir(cache)
+	if err != nil {
+		return checkout{}, err
+	}
+	if matches(path, repo) {
+		return checkout{path, lock}, nil
+	}
+	if !clone {
+		lock.Close()
+		return checkout{}, os.ErrNotExist
+	}
+	stage, err := os.MkdirTemp(cache, ".clone-")
+	if err != nil {
+		lock.Close()
+		return checkout{}, err
+	}
+	defer os.RemoveAll(stage)
+	if _, err = git("", "clone", "-q", "--depth=200", "https://github.com/"+repo+".git", stage); err == nil {
+		err = os.RemoveAll(path)
+	}
+	if err == nil {
+		err = os.Rename(stage, path)
+	}
+	if err != nil {
+		lock.Close()
+		return checkout{}, err
+	}
+	return checkout{path, lock}, nil
+}
+
+func paths(project string) []string {
+	result := []string{"AGENTS.md"}
+	dir := ""
+	for _, part := range strings.Split(project, "/") {
+		dir = filepath.Join(dir, part)
+		result = append(result, filepath.Join(dir, "AGENTS.md"))
+	}
+	return result
+}
+
+func assemble(repo, project, sha string, read func(string) (string, error)) (string, []string, error) {
+	var out strings.Builder
+	var sources []string
+	for _, p := range paths(project) {
+		s, err := read(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if !utf8.ValidString(s) {
+			return "", nil, fmt.Errorf("%s: invalid UTF-8", p)
+		}
+		out.WriteString(s)
+		out.WriteByte('\n')
+		sources = append(sources, p)
+	}
+	fmt.Fprintf(&out, "原文: %s@%s（%s）", repo, sha, strings.Join(sources, " + "))
+	return out.String(), sources, nil
+}
+
+func fromGit(dir, ref string) func(string) (string, error) {
+	return func(p string) (string, error) {
+		// ls-tree distinguishes an absent path from an unreadable revision.
+		names, err := git(dir, "ls-tree", "--name-only", ref, "--", ":(literal)"+p)
+		if err != nil {
+			return "", err
+		}
+		if names == "" {
+			return "", os.ErrNotExist
+		}
+		return git(dir, "show", ref+":"+p)
+	}
+}

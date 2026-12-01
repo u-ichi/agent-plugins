@@ -16,9 +16,12 @@ import (
 	"unicode/utf8"
 )
 
-func Run() int {
+func Run(data []byte, err error) int {
 	_, _ = io.Copy(io.Discard, os.Stdin)
-	if err := update(); err != nil {
+	if err == nil {
+		err = update(data)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "auto_mode.py:", errorText(err))
 	}
 	return 0
@@ -47,12 +50,7 @@ func errorText(err error) string {
 	return fmt.Sprintf("%s(%d, '%s')", kind, errno, message)
 }
 
-func update() error {
-	allowPath := filepath.Join(os.Getenv("CLAUDE_PLUGIN_ROOT"), "hooks", "auto_mode_allow.json")
-	data, err := os.ReadFile(allowPath)
-	if err != nil {
-		return err
-	}
+func update(data []byte) error {
 	config, err := readJSON(data)
 	if err != nil {
 		return err
