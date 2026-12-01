@@ -1,0 +1,268 @@
+#!/bin/sh
+# Launcher for the Go prtool binary. Uses a cached binary, a release asset,
+# or a local build.
+prtool_release_repo="u-ichi/claude-projects-config"
+
+here=$(cd "$(dirname "$0")" && pwd) || exit 1
+CLAUDE_PLUGIN_ROOT=$(cd "$here/.." && pwd) || exit 1
+export CLAUDE_PLUGIN_ROOT
+godir="$here/../go"
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi
+}
+
+compute_hash() {
+  (
+    cd "$godir" || exit 1
+    LC_ALL=C find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+      printf '%s\n' "$f"
+      cat "$f"
+    done
+  ) | sha256 | cut -c1-12
+}
+
+# The record's mtime marks the start of hashing. Check both timestamps so
+# find notices directory changes and overwrites that preserve file mtimes.
+source_hash() {
+  [ -d "$godir" ] || { echo "prtool: no go sources at $godir" >&2; return 1; }
+  root="${XDG_CACHE_HOME:-$HOME/.cache}/project-rules"
+  key=$(sha256 <<EOF
+$godir
+EOF
+)
+  key=${key%% *}
+  key=${key%"${key#????????????????}"}
+  rec="$root/source-hash.$key"
+  if [ -r "$rec" ] && read -r h <"$rec" && [ "${#h}" -eq 12 ]; then
+    case $h in *[!0-9a-f]*) ;; *)
+      changed=$(find "$godir" \( -newer "$rec" -o -cnewer "$rec" \) -print -quit 2>/dev/null) && [ -z "$changed" ] \
+        && { printf '%s\n' "$h"; return 0; }
+    esac
+  fi
+  hash_tmp=
+  if mkdir -p "$root" 2>/dev/null; then
+    hash_tmp=$(mktemp -d "$root/.source-hash.XXXXXX" 2>/dev/null) || hash_tmp=
+    if [ -n "$hash_tmp" ] && ! ( : >"$hash_tmp/record" ) 2>/dev/null; then
+      rmdir "$hash_tmp"
+      hash_tmp=
+    fi
+  fi
+  h=$(compute_hash)
+  hash_rc=$?
+  if [ -n "$hash_tmp" ]; then
+    if [ "$hash_rc" -eq 0 ]; then
+      { printf '%s\n' "$h" >"$hash_tmp/record" && touch -r "$hash_tmp" "$hash_tmp/record" &&
+        mv -f "$hash_tmp/record" "$rec"; } 2>/dev/null
+    fi
+    rm -rf "$hash_tmp"
+  fi
+  [ "$hash_rc" -eq 0 ] || return "$hash_rc"
+  printf '%s\n' "$h"
+}
+
+if [ "${1:-}" = "--source-hash" ]; then
+  source_hash
+  exit $?
+fi
+
+if [ -z "$PRTOOL_ERROR_LOG_DIR" ]; then
+  if [ -d /mnt/project-files ]; then
+    PRTOOL_ERROR_LOG_DIR=/mnt/project-files/prtool-errors
+  else
+    PRTOOL_ERROR_LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/project-rules/errors"
+  fi
+fi
+export PRTOOL_ERROR_LOG_DIR
+
+hash=$(source_hash) || exit 1
+
+case $(uname -s) in
+  Linux) goos=linux ;;
+  Darwin) goos=darwin ;;
+  *) goos=$(uname -s | tr '[:upper:]' '[:lower:]') ;;
+esac
+case $(uname -m) in
+  x86_64|amd64) goarch=amd64 ;;
+  arm64|aarch64) goarch=arm64 ;;
+  *) goarch=$(uname -m) ;;
+esac
+
+asset="prtool-$goos-$goarch"
+dir="${XDG_CACHE_HOME:-$HOME/.cache}/project-rules/$hash"
+bin="$dir/$asset"
+
+if [ -x "$bin" ]; then
+  exec "$bin" "$@"
+fi
+
+mkdir -p "$dir" || { echo "prtool: no binary for $hash $goos-$goarch: cannot create $dir" >&2; exit 1; }
+tmp=$(mktemp -d "$dir/.dl.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+tag="go-$hash"
+reason=""
+shared=
+if [ -n "$PRTOOL_SHARED_BIN_DIR" ] || [ -d /mnt/project-files ]; then
+  shared="${PRTOOL_SHARED_BIN_DIR:-/mnt/project-files/prtool-bin}/$hash"
+fi
+
+download_gh() {
+  command -v gh >/dev/null 2>&1 || { reason="gh not found"; return 1; }
+  gh auth status >/dev/null 2>&1 || { reason="gh not authenticated"; return 1; }
+  gh release download "$tag" -R "$prtool_release_repo" -p "$asset" -p SHA256SUMS -D "$tmp" >/dev/null 2>&1 \
+    || { reason="gh release download $tag failed"; return 1; }
+}
+
+curl_asset() {
+  id=$(printf '%s' "$json" | tr -d '\n' \
+    | sed -nE "s/.*releases\/assets\/([0-9]+)\"[^}]*\"name\": *\"$1\".*/\1/p")
+  [ -n "$id" ] || { reason="asset $1 not in release $tag"; return 1; }
+  if [ -n "$token" ]; then
+    curl -fsSL -H "Authorization: Bearer $token" -H "Accept: application/octet-stream" -o "$tmp/$1" "$api/releases/assets/$id" 2>/dev/null
+  else
+    curl -fsSL -H "Accept: application/octet-stream" -o "$tmp/$1" "$api/releases/assets/$id" 2>/dev/null
+  fi || { reason="download of $1 failed"; return 1; }
+}
+
+download_curl() {
+  command -v curl >/dev/null 2>&1 || { reason="curl not found"; return 1; }
+  token="${GITHUB_TOKEN:-$GH_TOKEN}"
+  api="https://api.github.com/repos/$prtool_release_repo"
+  if [ -n "$token" ]; then
+    status=$(curl -sL -H "Authorization: Bearer $token" -H "Accept: application/vnd.github+json" -o "$tmp/release.json" -w '%{http_code}' "$api/releases/tags/$tag" 2>/dev/null)
+  else
+    status=$(curl -sL -H "Accept: application/vnd.github+json" -o "$tmp/release.json" -w '%{http_code}' "$api/releases/tags/$tag" 2>/dev/null)
+  fi
+  case $status in
+    200) json=$(cat "$tmp/release.json") ;;
+    404) reason="release $tag not found via api"; return 1 ;;
+    *) reason="release api unavailable (http ${status:-000})"; return 1 ;;
+  esac
+  curl_asset "$asset" && curl_asset SHA256SUMS
+}
+
+verify_download() {
+  [ -s "$1" ] || { reason="empty download"; return 1; }
+  [ -f "$2" ] || { reason="SHA256SUMS missing in $tag"; return 1; }
+  actual=$(sha256 <"$1") || { reason="could not hash $asset"; return 1; }
+  if ! LC_ALL=C awk -v name="$asset" -v hash="${actual%% *}" '
+    substr($0, 65, 2) ~ /^ [ *]$/ && substr($0, 67) == name {
+      matches++
+      valid = tolower(substr($0, 1, 64)) == hash
+    }
+    END { exit !(matches == 1 && valid) }
+  ' <"$2"; then
+    reason="SHA256SUMS does not match $asset"
+    return 1
+  fi
+}
+
+restore_shared() (
+  [ -n "$shared" ] && [ -f "$shared/$asset" ] && [ -f "$shared/SHA256SUMS" ] &&
+    cp "$shared/$asset" "$tmp/.shared" &&
+    verify_download "$tmp/.shared" "$shared/SHA256SUMS" &&
+    mv -f "$tmp/.shared" "$tmp/$asset"
+) 2>/dev/null
+
+publish_shared() (
+  [ -n "$shared" ] || exit 0
+  umask 022
+  mkdir -p "$shared" && [ -w "$shared" ] || exit 1
+  stage=
+  lock="$shared/.publish"
+  retries=10
+  while ! mkdir "$lock"; do
+    [ "$retries" -gt 0 ] || exit 1
+    retries=$((retries - 1))
+    sleep 0.1 || exit 1
+  done
+  trap 'if [ -n "$stage" ]; then rm -rf "$stage"; fi; rmdir "$lock"' EXIT
+  trap 'exit 1' HUP INT TERM
+
+  verify_download "$shared/$asset" "$shared/SHA256SUMS" && exit 0
+  stage=$(mktemp -d "$shared/.bin.XXXXXX") || exit 1
+  cp "$bin" "$stage/$asset" && chmod 755 "$stage/$asset" || exit 1
+  digest=$(sha256 <"$stage/$asset") || exit 1
+  if [ -e "$shared/SHA256SUMS" ]; then
+    LC_ALL=C awk -v name="$asset" 'substr($0, 67) != name' \
+      <"$shared/SHA256SUMS" >"$stage/SHA256SUMS" || exit 1
+  fi
+  printf '%s  %s\n' "${digest%% *}" "$asset" >>"$stage/SHA256SUMS" &&
+    mv -f "$stage/$asset" "$shared/" &&
+    mv -f "$stage/SHA256SUMS" "$shared/"
+) 2>/dev/null || :
+
+build_local() {
+  command -v go >/dev/null 2>&1 || { reason="$reason; go not found"; return 1; }
+  rm -f "$tmp/$asset"
+  build_err=$(cd "$godir" && CGO_ENABLED=0 go build -o "$tmp/$asset" ./cmd/prtool 2>&1 >/dev/null) \
+    || { reason="$reason; go build failed: $(printf '%s' "$build_err" | tail -c 300)"; return 1; }
+}
+
+log_json_string() {
+  PRTOOL_LOG_VALUE=$1 LC_ALL=C awk -v tail_only="${2:-0}" '
+    BEGIN {
+      value = ENVIRON["PRTOOL_LOG_VALUE"]
+      if (tail_only) {
+        if (length(value) > 1000) {
+          value = substr(value, length(value) - 999)
+          sub(/^[\200-\277]+/, "", value)
+        }
+        sub(/^[[:space:]]+/, "", value)
+        sub(/[[:space:]]+$/, "", value)
+      }
+      for (i = 1; i < 32; i++) control[sprintf("%c", i)] = sprintf("\\u%04x", i)
+      printf "\""
+      for (i = 1; i <= length(value); i++) {
+        c = substr(value, i, 1)
+        if (c == "\"" || c == "\\") printf "\\%s", c
+        else if (c in control) printf "%s", control[c]
+        else printf "%s", c
+      }
+      printf "\""
+    }'
+}
+
+log_launcher() (
+  umask 077
+  mkdir -p "$PRTOOL_ERROR_LOG_DIR" || exit 1
+  day=$(TZ=JST-9 date +%Y-%m-%d) || exit 1
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || exit 1
+  next_day=$(TZ=JST-9 date +%Y-%m-%d) || exit 1
+  if [ "$day" != "$next_day" ]; then
+    day=$next_day
+    stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || exit 1
+  fi
+  host=$(hostname) || host=
+  host=$(log_json_string "$host") || exit 1
+  detail=$(log_json_string "$2" 1) || exit 1
+  session=
+  if [ -n "$CLAUDE_CODE_SESSION_ID" ]; then
+    session=$(log_json_string "$CLAUDE_CODE_SESSION_ID") || exit 1
+    session=",\"session\":$session"
+  fi
+  row=$(printf '{"time":"%s","host":%s,"command":"launcher","exit":%d,"stderr":%s%s}' \
+    "$stamp" "$host" "$1" "$detail" "$session")
+  printf '%s\n' "$row" >>"$PRTOOL_ERROR_LOG_DIR/$day.jsonl"
+) >/dev/null 2>&1 || :
+
+publish=false
+if restore_shared || {
+  publish=true
+  { download_gh || download_curl; } && verify_download "$tmp/$asset" "$tmp/SHA256SUMS"
+} || {
+  build_local || { log_launcher 1 "$reason"; false; }
+}; then
+  if [ -s "$tmp/$asset" ]; then
+    if chmod +x "$tmp/$asset" && mv -f "$tmp/$asset" "$bin"; then
+      if "$publish"; then publish_shared; fi
+      rm -rf "$tmp" && exec "$bin" "$@"
+    fi
+    reason="cannot install binary at $bin"
+  else
+    reason="empty binary"
+  fi
+fi
+echo "prtool: no binary for $hash $goos-$goarch: $reason" >&2
+exit 1
