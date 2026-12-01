@@ -15,7 +15,7 @@ import (
 
 var source = regexp.MustCompile(`(?m)^原文: [^@\s]+@([0-9a-f]{7,40})`)
 
-func Run(dir string) int {
+func Run(dir string, write func(name, value string) error) int {
 	var event struct {
 		Tool  string `json:"tool_name"`
 		Input struct {
@@ -27,7 +27,7 @@ func Run(dir string) int {
 		return 0
 	}
 
-	if err := record(dir, event.Input.Instructions); err != nil {
+	if err := record(dir, event.Input.Instructions, write); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -40,7 +40,7 @@ func strip(text string) string {
 	})
 }
 
-func record(dir, sent string) error {
+func record(dir, sent string, write func(name, value string) error) error {
 	next := filepath.Join(dir, "next.md")
 	if info, err := os.Stat(next); err != nil || !info.Mode().IsRegular() {
 		return nil
@@ -56,7 +56,16 @@ func record(dir, sent string) error {
 	if strip(sent) != strip(text) {
 		return nil
 	}
-	if err := os.WriteFile(filepath.Join(dir, "current.md"), []byte(text), 0666); err != nil {
+	current, err := os.ReadFile(filepath.Join(dir, "current.md"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil && string(current) != text {
+		if err := write("previous.md", string(current)); err != nil {
+			return err
+		}
+	}
+	if err := write("current.md", text); err != nil {
 		return err
 	}
 	note := "current.md は書いたが、next.md に `原文:` の行が無いので applied-sha は書かなかった。"

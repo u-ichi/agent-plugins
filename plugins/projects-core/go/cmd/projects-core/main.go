@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"projectscore/internal/hooks/automode"
 	"projectscore/internal/hooks/configsync"
@@ -20,7 +21,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-const usage = "usage: projects-core {init --repo <owner>/<name> --project <directory> | init --remove | reflect | instructions-unchanged [ref] | instruction-size [--repo <owner>/<name>] | build-auto-mode-allow [--repo <owner>/<name>] [--check] | hook {config-sync|auto-mode}}"
+const usage = "usage: projects-core {init --repo <owner>/<name> --project <directory> [--current <file>] | init --remove | reflect | instructions-unchanged [ref] | instruction-size [--repo <owner>/<name>] | build-auto-mode-allow [--repo <owner>/<name>] [--check] | hook {config-sync|auto-mode}}"
 
 func invalid() (int, error) { return 2, errors.New(usage) }
 func main() {
@@ -38,12 +39,19 @@ func run(args []string) (int, error) {
 	cmd := args[0]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var repo, project string
+	var repo, project, currentPath string
 	var remove, check bool
 	switch cmd {
 	case "init":
 		fs.StringVar(&project, "project", "", "")
 		fs.BoolVar(&remove, "remove", false, "")
+		fs.Func("current", "", func(path string) error {
+			if path == "" {
+				return errors.New("empty path")
+			}
+			currentPath = path
+			return nil
+		})
 		fallthrough
 	case "build-auto-mode-allow", "instruction-size":
 		fs.StringVar(&repo, "repo", "", "")
@@ -86,7 +94,20 @@ func run(args []string) (int, error) {
 		return 1, err
 	}
 	s := state{dir: dir}
+	var current []byte
 	if cmd == "init" && !remove {
+		if currentPath != "" {
+			current, err = os.ReadFile(currentPath)
+			if err != nil {
+				return 1, err
+			}
+			if len(current) == 0 {
+				return 1, fmt.Errorf("%s: empty file", currentPath)
+			}
+			if !utf8.Valid(current) {
+				return 1, fmt.Errorf("%s: invalid UTF-8", currentPath)
+			}
+		}
 		c, e := findRepo(repo, true)
 		if e != nil {
 			return 1, e
@@ -119,11 +140,23 @@ func run(args []string) (int, error) {
 			return 1, err
 		}
 		if remove {
-			err = os.Remove(filepath.Join(dir, "repo"))
+			if err = os.Remove(filepath.Join(dir, "repo")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return 1, err
+			}
+			previous := filepath.Join(dir, "previous.md")
+			info, err := os.Stat(previous)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return 1, err
 			}
+			if err == nil && info.Mode().IsRegular() {
+				fmt.Printf("前の版: %s\n", previous)
+			}
 			return 0, nil
+		}
+		if current != nil {
+			if err = s.write("current.md", string(current)); err != nil {
+				return 1, err
+			}
 		}
 		if err = s.write("repo", repo+"\n"); err != nil {
 			return 1, err
@@ -168,7 +201,7 @@ func run(args []string) (int, error) {
 		}
 	case "hook":
 		if args[0] == "config-sync" {
-			return configsync.Run(dir), nil
+			return configsync.Run(dir, s.write), nil
 		}
 		c, e := findRepo(s.repo, false)
 		if errors.Is(e, os.ErrNotExist) {

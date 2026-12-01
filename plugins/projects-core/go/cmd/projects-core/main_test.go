@@ -196,10 +196,44 @@ func TestUnconfiguredAndInit(t *testing.T) {
 	absent(t, f.state+"/project-dir")
 	f.init(leaf)
 	put(t, f.state+"/current.md", "keep")
-	f.cli(0, "", "init", "--remove")
+	equal(t, f.cli(0, "", "init", "--remove"), "")
 	absent(t, f.state+"/repo")
 	absent(t, f.state+"/project-dir")
 	equal(t, read(t, f.state+"/current.md"), "keep")
+
+	f.init(leaf)
+	previous := f.state + "/previous.md"
+	put(t, previous, "前の指示\n")
+	relative, err := filepath.Rel(f.clone, f.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PROJECTS_CORE_DIR", relative)
+	equal(t, f.cli(0, "", "init", "--remove"), "前の版: "+previous+"\n")
+	absent(t, f.state+"/repo")
+	absent(t, f.state+"/project-dir")
+	equal(t, read(t, previous), "前の指示\n")
+}
+
+func TestInitCurrent(t *testing.T) {
+	f := setup(t)
+	put(t, f.root+"/empty.md", "")
+	put(t, f.root+"/invalid.md", "\xff")
+	for _, name := range []string{"empty.md", "missing.md", "invalid.md"} {
+		f.cli(1, "", "init", "--repo", repoName, "--project", leaf, "--current", f.root+"/"+name)
+		absent(t, f.state+"/repo")
+		absent(t, f.state+"/project-dir")
+		absent(t, f.state+"/current.md")
+	}
+
+	const instructions = " 今の指示\r\n\n"
+	path := f.root + "/instructions.md"
+	put(t, path, instructions)
+	f.cli(0, "", "init", "--repo", repoName, "--project", leaf, "--current", path)
+	equal(t, read(t, f.state+"/current.md"), instructions)
+	f.cli(2, "", "init", "--remove", "--current", path)
+	equal(t, read(t, f.state+"/repo"), repoName+"\n")
+	equal(t, read(t, f.state+"/project-dir"), leaf+"\n")
 }
 
 func TestRequests(t *testing.T) {
@@ -261,6 +295,16 @@ func TestHooks(t *testing.T) {
 	}
 	equal(t, read(t, f.state+"/current.md"), next)
 	equal(t, read(t, f.state+"/applied-sha"), mustGit(t, f.bare, "rev-parse", "--short=7", "main"))
+	absent(t, f.state+"/previous.md")
+
+	replacement := next + "\n"
+	put(t, f.state+"/next.md", replacement)
+	for range 2 {
+		f.cli(0, event(tool, " "+replacement+"\n"), "hook", "config-sync")
+		equal(t, read(t, f.state+"/current.md"), replacement)
+		equal(t, read(t, f.state+"/previous.md"), next)
+	}
+
 	path := os.Getenv("HOME") + "/.claude/settings.json"
 	put(t, f.clone+"/auto_mode_allow.json", `{"allow":["uncommitted"]}`)
 	put(t, path, `{"extra":1,"autoMode":{"other":true}}`)
@@ -282,7 +326,7 @@ func TestHooks(t *testing.T) {
 	f.cli(0, "", "init", "--remove")
 	os.Remove(f.state + "/current.md")
 	os.Remove(f.state + "/applied-sha")
-	equal(t, f.cli(0, event(tool, next), "hook", "config-sync"), "")
+	equal(t, f.cli(0, event(tool, replacement), "hook", "config-sync"), "")
 	absent(t, f.state+"/current.md")
 	absent(t, f.state+"/applied-sha")
 }
