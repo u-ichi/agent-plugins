@@ -182,6 +182,9 @@ func assemble(repo, project, sha string, read func(string) (string, error)) (str
 		if err != nil {
 			return "", nil, err
 		}
+		if len(s) == 0 {
+			continue
+		}
 		if !utf8.ValidString(s) {
 			return "", nil, fmt.Errorf("%s: invalid UTF-8", p)
 		}

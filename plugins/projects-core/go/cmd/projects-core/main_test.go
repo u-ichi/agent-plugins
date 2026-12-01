@@ -342,3 +342,26 @@ func TestOrigin(t *testing.T) {
 	f.init(leaf)
 	equal(t, read(t, cache+"/keep"), "ok")
 }
+
+func TestEmptyInstructions(t *testing.T) {
+	f := setup(t)
+	const path = "projects/p/AGENTS.md"
+	for _, tc := range []struct{ content, body, sources string }{
+		{"", "全体\n\n", "AGENTS.md"},
+		{" \n", "全体\n\n \n\n", "AGENTS.md + " + path},
+	} {
+		put(t, f.seed+"/"+path, tc.content)
+		f.commit("update project instructions")
+		mustGit(t, f.clone, "fetch", "origin", "main")
+		want := f.expect("projects/p", tc.body, tc.sources)
+		put(t, f.state+"/current.md", want)
+		equal(t, f.cli(0, "", "instructions-unchanged"), "変わりなし\n")
+
+		put(t, f.clone+"/"+path, tc.content)
+		size := f.cli(0, "", "instruction-size", "--repo", repoName)
+		line := fmt.Sprintf("projects/p: %d / 16000 バイト（残り %d） OK\n", len(want), 16000-len(want))
+		if !strings.Contains(size, line) {
+			t.Fatalf("got %q; want line %q", size, line)
+		}
+	}
+}
