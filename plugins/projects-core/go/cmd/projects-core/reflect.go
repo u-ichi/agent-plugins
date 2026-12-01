@@ -122,7 +122,7 @@ func (s state) reflect() (string, error) {
 	status := "反映 " + sha + "（依頼した）"
 	var message string
 	if len(next) > 16000 {
-		status = "反映 上限超え"
+		status = "反映 " + sha + " 上限超え"
 		if rec.SHA == sha && rec.Limit {
 			return status, nil
 		}

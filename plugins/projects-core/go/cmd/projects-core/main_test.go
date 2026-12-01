@@ -236,8 +236,8 @@ func TestRequests(t *testing.T) {
 	sha = f.commit("oversize")
 	out := f.cli(0, "", "reflect")
 	n := len(read(t, f.state+"/next.md"))
-	equal(t, out, fmt.Sprintf("反映 上限超え\nmain %s の指示が UTF-8 で 16,000 バイトの上限を超えた（%d バイト）ので反映していません。設定リポジトリで指示を削るか書き直して上限に収める PR を出してください。\n", sha, n))
-	equal(t, f.cli(0, "", "reflect"), "反映 上限超え\n")
+	equal(t, out, fmt.Sprintf("反映 %s 上限超え\nmain %s の指示が UTF-8 で 16,000 バイトの上限を超えた（%d バイト）ので反映していません。設定リポジトリで指示を削るか書き直して上限に収める PR を出してください。\n", sha, sha, n))
+	equal(t, f.cli(0, "", "reflect"), "反映 "+sha+" 上限超え\n")
 }
 
 func TestHooks(t *testing.T) {
@@ -289,7 +289,7 @@ func TestHooks(t *testing.T) {
 
 func TestWorktree(t *testing.T) {
 	f := setup(t)
-	f.init(leaf)
+	absent(t, f.state)
 	table := "## auto mode の classifier で許可するコマンド\n|name|rule|sentence|\n|---|---|---|\n|行|R|S|\n"
 	for _, p := range []string{"settings.md", "projects/g/settings.md", leaf + "/settings.md"} {
 		put(t, f.clone+"/"+p, table)
@@ -315,6 +315,7 @@ func TestWorktree(t *testing.T) {
 	if !strings.Contains(f.cli(1, "", "instruction-size"), "上限超え") {
 		t.Fatal("size limit")
 	}
+	absent(t, f.state)
 }
 
 func TestOrigin(t *testing.T) {

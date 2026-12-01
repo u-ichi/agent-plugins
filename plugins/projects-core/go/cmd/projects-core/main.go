@@ -78,6 +78,9 @@ func run(args []string) (int, error) {
 	if repo != "" && !validRepo(repo) {
 		return invalid()
 	}
+	if cmd == "instruction-size" || cmd == "build-auto-mode-allow" {
+		return worktree(cmd, repo, check)
+	}
 	dir, err := filepath.Abs(env("PROJECTS_CORE_DIR", "/mnt/project-files/projects-core"))
 	if err != nil {
 		return 1, err
@@ -180,8 +183,6 @@ func run(args []string) (int, error) {
 			return 0, nil
 		}
 		return automode.Run([]byte(data), e), nil
-	default:
-		return worktree(cmd, repo, check)
 	}
 	return 0, nil
 }
