@@ -40,6 +40,11 @@ func git(dir string, args ...string) (string, error) {
 	return string(out), err
 }
 
+func fetchMain(dir string) error {
+	_, err := git(dir, "fetch", "-q", "--depth=200", "origin", "main")
+	return err
+}
+
 func origin(dir string) string {
 	raw, err := git(dir, "remote", "get-url", "origin")
 	if err != nil {

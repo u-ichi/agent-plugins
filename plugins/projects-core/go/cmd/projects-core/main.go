@@ -112,6 +112,10 @@ func run(args []string) (int, error) {
 		if e != nil {
 			return 1, e
 		}
+		if e = fetchMain(c.dir); e != nil {
+			c.close()
+			return 1, e
+		}
 		kind, e := git(c.dir, "cat-file", "-t", mainRef+":"+project+"/AGENTS.md")
 		c.close()
 		if e != nil {
@@ -136,6 +140,7 @@ func run(args []string) (int, error) {
 	}
 	defer lock.Close()
 	if cmd == "init" {
+		configured := exists(filepath.Join(dir, "repo")) && exists(filepath.Join(dir, "project-dir"))
 		if err = os.Remove(filepath.Join(dir, "project-dir")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return 1, err
 		}
@@ -161,16 +166,23 @@ func run(args []string) (int, error) {
 			}
 			return 0, nil
 		}
+		if !configured {
+			if err = s.write("before-init.md", string(current)); err != nil {
+				return 1, err
+			}
+		}
+		for _, name := range []string{"requested", "applied-sha"} {
+			if err = os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return 1, err
+			}
+		}
 		if current != nil {
-			if _, err = os.Lstat(filepath.Join(dir, "before-init.md")); errors.Is(err, os.ErrNotExist) {
-				err = s.write("before-init.md", string(current))
-			}
-			if err != nil {
-				return 1, err
-			}
-			if err = s.write("current.md", string(current)); err != nil {
-				return 1, err
-			}
+			err = s.write("current.md", string(current))
+		} else if err = os.Remove(filepath.Join(dir, "current.md")); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err != nil {
+			return 1, err
 		}
 		if err = s.write("repo", repo+"\n"); err != nil {
 			return 1, err
@@ -247,4 +259,9 @@ func failure(cmd string, args []string, err error) (int, error) {
 		}
 	}
 	return 1, err
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }

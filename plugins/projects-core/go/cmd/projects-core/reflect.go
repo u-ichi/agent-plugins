@@ -81,7 +81,7 @@ func (s state) reflect() (string, error) {
 		return "", err
 	}
 	defer c.close()
-	if _, err = git(c.dir, "fetch", "-q", "--depth=200", "origin", "main"); err != nil {
+	if err = fetchMain(c.dir); err != nil {
 		return "", err
 	}
 	ref, err := git(c.dir, "rev-parse", "--short=7", mainRef)

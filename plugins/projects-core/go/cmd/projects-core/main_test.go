@@ -85,7 +85,7 @@ func setup(t *testing.T) fixture {
 	wrapper := r + "/bin/git"
 	put(t, wrapper, `#!/bin/sh
 case "$1" in
- fetch|clone) exec "$REAL_GIT" -c "url.file://$BARE.insteadOf=https://github.com/u-ichi/claude-projects-config.git" -c "url.file://$BARE.insteadOf=git@github.com:U-ICHI/Claude-Projects-Config" "$@" ;;
+ fetch|clone) exec "$REAL_GIT" -c "url.file://$BARE.insteadOf=https://github.com/u-ichi/claude-projects-config.git" -c "url.file://$BARE.insteadOf=git@github.com:U-ICHI/Claude-Projects-Config" -c "url.file://$BARE.insteadOf=ssh://git@GitHub.com/U-Ichi/CLAUDE-PROJECTS-CONFIG.git" -c "url.file://$BARE.insteadOf=https://github.com/U-ICHI/CLAUDE-PROJECTS-CONFIG" "$@" ;;
  *) exec "$REAL_GIT" "$@" ;;
 esac
 `)
@@ -153,7 +153,7 @@ func TestReflect(t *testing.T) {
 	sha := mustGit(t, f.bare, "rev-parse", "--short=7", "main")
 	old := strings.Replace(next, "AGENTS.md + projects/g/AGENTS.md + projects/g/p/AGENTS.md", "common.md + projects/p.md", 1)
 	put(t, f.state+"/current.md", old)
-	os.Remove(f.state + "/requested")
+	os.Remove(f.state + "/requested") // reflect just requested this sha
 	if !strings.Contains(f.cli(0, "", "reflect"), "update_project_settings") {
 		t.Fatal("old source list suppressed replacement")
 	}
@@ -167,7 +167,6 @@ func TestReflect(t *testing.T) {
 	}
 	f.commit("remove group")
 	f.expect(leaf, "全体\n\n個別\n\n", "AGENTS.md + projects/g/p/AGENTS.md")
-	os.Remove(f.state + "/requested")
 	f.expect("projects/p", "全体\n\ndirect\n", "AGENTS.md + projects/p/AGENTS.md")
 }
 
@@ -196,7 +195,7 @@ func TestUnconfiguredAndInit(t *testing.T) {
 	absent(t, f.state+"/project-dir")
 	f.init(leaf)
 	put(t, f.state+"/current.md", "keep")
-	equal(t, f.cli(0, "", "init", "--remove"), "")
+	equal(t, f.cli(0, "", "init", "--remove"), "切り替え前: "+f.state+"/before-init.md\n")
 	absent(t, f.state+"/repo")
 	absent(t, f.state+"/project-dir")
 	equal(t, read(t, f.state+"/current.md"), "keep")
@@ -209,7 +208,7 @@ func TestUnconfiguredAndInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PROJECTS_CORE_DIR", relative)
-	equal(t, f.cli(0, "", "init", "--remove"), "前の版: "+previous+"\n")
+	equal(t, f.cli(0, "", "init", "--remove"), "前の版: "+previous+"\n切り替え前: "+f.state+"/before-init.md\n")
 	absent(t, f.state+"/repo")
 	absent(t, f.state+"/project-dir")
 	equal(t, read(t, previous), "前の指示\n")
@@ -252,6 +251,67 @@ func TestInitCurrent(t *testing.T) {
 	equal(t, read(t, f.state+"/before-init.md"), instructions)
 	equal(t, f.cli(0, "", "init", "--remove"), "切り替え前: "+f.state+"/before-init.md\n")
 	equal(t, read(t, f.state+"/before-init.md"), instructions)
+}
+
+func TestReinitRequestsAgain(t *testing.T) {
+	f := setup(t)
+	sha := mustGit(t, f.bare, "rev-parse", "--short=7", "main")
+	f.init(leaf)
+	f.cli(0, "", "reflect")
+	equal(t, f.cli(0, "", "reflect"), "反映 "+sha+" 依頼済み\n")
+	f.cli(0, "", "init", "--remove")
+	path := f.root + "/instructions.md"
+	put(t, path, "別の指示\n")
+	f.cli(0, "", "init", "--repo", repoName, "--project", leaf, "--current", path)
+	absent(t, f.state+"/requested")
+	absent(t, f.state+"/applied-sha")
+	if !strings.Contains(f.cli(0, "", "reflect"), "update_project_settings") {
+		t.Fatal("not requested again after init --current")
+	}
+	put(t, f.state+"/applied-sha", sha)
+	f.init(leaf)
+	absent(t, f.state+"/current.md")
+	absent(t, f.state+"/applied-sha")
+	if !strings.Contains(f.cli(0, "", "reflect"), "update_project_settings") {
+		t.Fatal("not requested again after re-init")
+	}
+}
+
+func TestInitFetchesMain(t *testing.T) {
+	f := setup(t)
+	put(t, f.seed+"/projects/new/AGENTS.md", "新規\n")
+	f.commit("add project")
+	f.cli(0, "", "init", "--repo", repoName, "--project", "projects/new")
+	equal(t, read(t, f.state+"/project-dir"), "projects/new\n")
+}
+
+func TestBeforeInit(t *testing.T) {
+	f := setup(t)
+	before := f.state + "/before-init.md"
+	write := func(name, body string) string {
+		put(t, f.root+"/"+name, body)
+		return f.root + "/" + name
+	}
+	init := func(args ...string) {
+		f.cli(0, "", append([]string{"init", "--repo", repoName, "--project", leaf}, args...)...)
+	}
+	init("--current", write("a.md", "A\n"))
+	equal(t, read(t, before), "A\n")
+	init("--current", write("managed.md", "管理された指示\n"))
+	equal(t, read(t, before), "A\n")
+	f.cli(0, "", "init", "--remove")
+	equal(t, read(t, before), "A\n")
+	init("--current", write("b.md", "B\n"))
+	equal(t, read(t, before), "B\n")
+	f.cli(0, "", "init", "--remove")
+	init()
+	equal(t, read(t, before), "")
+	absent(t, f.state+"/current.md")
+	equal(t, f.cli(0, "", "init", "--remove"), "切り替え前: "+before+"\n")
+	equal(t, read(t, before), "")
+	os.Remove(before)
+	init("--current", write("managed.md", "管理された指示\n"))
+	equal(t, read(t, before), "管理された指示\n")
 }
 
 func TestRequests(t *testing.T) {
