@@ -12,6 +12,7 @@ import (
 )
 
 const transcriptLineLimit = 2000
+const maxDriftLogBytes = 1 << 20
 
 type skillInput struct {
 	Skill string `json:"skill"`
@@ -261,10 +262,34 @@ func logDrift(sessionID, reason string) {
 		return
 	}
 	path := filepath.Join(dir, "drift.log")
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > maxDriftLogBytes {
+		trimDriftLog(path)
+	}
 	log, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
 	if err != nil {
 		return
 	}
 	defer log.Close()
 	fmt.Fprintf(log, "%s\t%s\t%s\n", time.Now().UTC().Format(time.RFC3339), sessionID, reason)
+}
+
+func trimDriftLog(path string) {
+	log, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer log.Close()
+	if _, err := log.Seek(-maxDriftLogBytes, io.SeekEnd); err != nil {
+		return
+	}
+
+	tail, err := os.CreateTemp(filepath.Dir(path), ".drift-*")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tail.Name())
+	_, copyErr := io.CopyN(tail, log, maxDriftLogBytes)
+	if closeErr := tail.Close(); copyErr == nil && closeErr == nil {
+		os.Rename(tail.Name(), path)
+	}
 }

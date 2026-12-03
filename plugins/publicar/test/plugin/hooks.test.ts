@@ -21,6 +21,8 @@ describe("plugin hook manifest", () => {
   it("runs through CLAUDE_PLUGIN_ROOT", async () => {
     const raw = await readFile(resolve(root, "hooks/hooks.json"), "utf8");
 
-    expect(raw).toContain("${CLAUDE_PLUGIN_ROOT}");
+    const hook = JSON.parse(raw).hooks.PreToolUse[0].hooks[0];
+
+    expect(hook.command).toBe('"${CLAUDE_PLUGIN_ROOT}/tools/publicar-client" hook skill-chain-guard');
   });
 });

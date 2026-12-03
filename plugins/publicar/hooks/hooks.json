@@ -1,1 +1,1 @@
-{"hooks":{"PreToolUse":[{"matcher":"Skill","hooks":[{"type":"command","command":"bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-skill-chain-guard.sh\"","timeout":5000}]}]}}
+{"hooks":{"PreToolUse":[{"matcher":"Skill","hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/tools/publicar-client\" hook skill-chain-guard","timeout":5000}]}]}}
