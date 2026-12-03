@@ -11,10 +11,11 @@ describe("plugin hook manifest", () => {
     const hooks = JSON.parse(raw);
 
     expect(hooks.hooks.PreToolUse[0].matcher).toBe("Skill");
+    expect(hooks.hooks.PreToolUse[0].hooks[0].timeout).toBe(5000);
   });
 
   it("ships an executable skill-chain guard", async () => {
-    await access(resolve(root, "hooks/pre-skill-chain-guard.sh"), constants.X_OK);
+    await access(resolve(root, "tools/publicar-client"), constants.X_OK);
   });
 
   it("runs through CLAUDE_PLUGIN_ROOT", async () => {
