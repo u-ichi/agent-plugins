@@ -1,0 +1,36 @@
+name: publicar plugin
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - plugins/publicar/**
+      - .github/workflows/publicar-plugin.yml
+  pull_request:
+    paths:
+      - plugins/publicar/**
+      - .github/workflows/publicar-plugin.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugins/publicar
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: plugins/publicar/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test CI upload client
+        run: python3 -B -m unittest discover -s test/ci -p 'test_*.py' -v

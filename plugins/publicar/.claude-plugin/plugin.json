@@ -1,0 +1,10 @@
+{
+  "name": "publicar",
+  "description": "セルフホストの HTML・ZIP 共有サービス publicar へ HTML・ZIP を公開・更新し、公開 URL のコメント対応を進めるための plugin。MCP コネクタでの公開・更新、API キーと Node helper によるデプロイ、コメント取得から修正・再公開までのループ、意図の無い連鎖起動を抑止する hook を含む。",
+  "author": {
+    "name": "u-ichi"
+  },
+  "homepage": "https://github.com/u-ichi/agent-plugins",
+  "repository": "https://github.com/u-ichi/agent-plugins",
+  "license": "MIT"
+}
