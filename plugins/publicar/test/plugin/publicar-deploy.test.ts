@@ -4,12 +4,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
 
 const root = resolve(__dirname, "../..");
-const helperPath = resolve(root, "skills/publicar-deploy/scripts/publicar-deploy.mjs");
+const binary = inject("publicarClientBinary");
 
 // ---- HTTP stub: publicar API の最小実装 + 全リクエスト記録 ----
 
@@ -160,8 +160,8 @@ async function helper(
 ): Promise<HelperResult> {
   return await new Promise<HelperResult>((resolveRun) => {
     execFile(
-      "node",
-      [helperPath, ...args],
+      binary,
+      args,
       { cwd: opts.cwd ?? home, env: cleanEnv(opts.env ?? {}) },
       (error, stdout, stderr) => {
         const code = error && typeof (error as { code?: unknown }).code === "number"
@@ -859,7 +859,7 @@ describe("SKILL.md 文書回帰: directory バンドルの再デプロイ分岐"
       block.includes('rmdir -- "$PUB_TMP"') &&
       block.includes("trap cleanup EXIT") &&
       block.includes("cli publish") &&
-      block.includes('node "$HELPER" "$@"');
+      block.includes('"$HELPER" "$@"');
     const existingBlock = codeBlocks.find(
       (block) => isComplete(block) && block.includes("set -- deploy --artifact") && block.includes('--project-id "<project ID>"')
     );

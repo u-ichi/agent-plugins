@@ -11,16 +11,16 @@ publicar は HTML/ZIP ファイルを共有 URL で配信するサービス。
 
 ## Role
 
-HTML/ZIPの対話的な公開にはNode helperを使う。GitHub Actionsから既存プロジェクトを自動更新する場合は、CI用Python CLIを使う。
+HTML/ZIPの対話的な公開には`publicar-client`を使う。GitHub Actionsから既存プロジェクトを自動更新する場合は、CI用Python CLIを使う。
 
 ## 実行方法の選択
 
 | 依頼 | 使用する入口 |
 |---|---|
-| 対話での新規公開、既存プロジェクトへの再公開、コメント修正後の反映 | この本文のNode helper `scripts/publicar-deploy.mjs` |
+| 対話での新規公開、既存プロジェクトへの再公開、コメント修正後の反映 | この本文の `publicar-client` |
 | GitHub Actionsから、アップロード専用キーで既存プロジェクトを更新する仕組みの設定 | [CI用Python CLIの手順](references/ci-upload.md)を読んでから `scripts/upload_publicar.py` を設定する |
 
-CI用CLIは明示された接続先とプロジェクトだけへ送信する。Node helperの接続先設定やprofileを探す代替経路には使わない。以下の「実行の原則」は両方に適用し、その後の接続先選択、helperコマンド、credential、projects.jsonの説明はNode helperに適用する。
+CI用CLIは明示された接続先とプロジェクトだけへ送信する。`publicar-client`の接続先設定やprofileを探す代替経路には使わない。以下の「実行の原則」は両方に適用し、その後の接続先選択、`publicar-client`コマンド、credential、projects.jsonの説明は`publicar-client`に適用する。
 
 ## 実行の原則
 
@@ -46,40 +46,40 @@ CI用CLIは明示された接続先とプロジェクトだけへ送信する。
 - endpoint 未設定の repo では、下記「初回の endpoint 選択」を完了するまで通信しない
 - project はデプロイ内容ごとに選択済み endpoint 上で新規作成する。project ID や alias を repo 設定に保存・固定しない
 
-Node helperを使う場合の設定・認証・API通信は、`scripts/publicar-deploy.mjs` が行う。
+対話で公開する場合の設定・認証・API通信は、`publicar-client` が行う。
 **endpoint や API key を使った curl コマンドをこの skill の手順として組み立てない。**
 
-## helper コマンド
+## `publicar-client` コマンド
 
-`<skill-dir>/scripts/publicar-deploy.mjs` を node で実行する。成功時は stdout に JSON 1 行、失敗時は stderr に `{"ok":false,"error":"<code>","message":"..."}` を返し、TTY 入力を要求しない。
+`<skill-dir>/../../tools/publicar-client` を実行する。成功時は stdout に JSON 1 行、失敗時は stderr に `{"ok":false,"error":"<code>","message":"..."}` を返し、TTY 入力を要求しない。
 
 ```bash
-HELPER=<skill-dir>/scripts/publicar-deploy.mjs
+HELPER=<skill-dir>/../../tools/publicar-client
 
 # 現在の設定を確認 (repo / endpoint / 使用 profile)
-node "$HELPER" resolve --artifact <デプロイ対象パス>
+"$HELPER" resolve --artifact <デプロイ対象パス>
 
 # 初回の endpoint 保存 (origin はユーザーが選択したもの)
-node "$HELPER" select --artifact <デプロイ対象パス> --origin https://publicar.example.com
+"$HELPER" select --artifact <デプロイ対象パス> --origin https://publicar.example.com
 
 # endpoint の明示変更 / 解除
-node "$HELPER" change --artifact <デプロイ対象パス> --origin https://other.example.com
-node "$HELPER" clear --artifact <デプロイ対象パス>
+"$HELPER" change --artifact <デプロイ対象パス> --origin https://other.example.com
+"$HELPER" clear --artifact <デプロイ対象パス>
 
 # project 作成 + デプロイ (HTML または ZIP)
-node "$HELPER" create-and-deploy --artifact <HTMLまたはZIPパス> [--title "タイトル"] [--profile NAME]
+"$HELPER" create-and-deploy --artifact <HTMLまたはZIPパス> [--title "タイトル"] [--profile NAME]
 
 # 既存 project への再デプロイ (--project-id 指定時。comment-loop の再デプロイが使う)
-node "$HELPER" deploy --artifact <HTMLまたはZIPパス> --project-id <ID> [--profile NAME]
+"$HELPER" deploy --artifact <HTMLまたはZIPパス> --project-id <ID> [--profile NAME]
 ```
 
 `--origin` は canonical origin (scheme + host + port) のみ受け付ける。HTTPS 必須 (localhost だけ HTTP 可)、path / query / fragment / userinfo 付きは拒否される。
 
-**sandbox 実行時の権限**: helper は deploy 成功時に `~/.publicar/projects.json` へ派生記録を書く。
+**sandbox 実行時の権限**: `publicar-client` は deploy 成功時に `~/.publicar/projects.json` へ派生記録を書く。
 書込不能のまま project を作成すると記録が失われ、再実行で project を重複作成し得るため、
-helper は外部 HTTP の前に保存先の書込可能性を検査し、書けなければ `project-record-unwritable`
+`publicar-client` は外部 HTTP の前に保存先の書込可能性を検査し、書けなければ `project-record-unwritable`
 で通信 0 件のまま停止する。sandbox (書込制限付き) 環境で起動する場合は、
-**`~/.publicar` へ書込できる実行権限を確保してから helper を起動する**こと。
+**`~/.publicar` へ書込できる実行権限を確保してから `publicar-client` を起動する**こと。
 
 ## デプロイ手順
 
@@ -101,13 +101,13 @@ helper は外部 HTTP の前に保存先の書込可能性を検査し、書け�
    ```
 2. ユーザーに「登録済み origin から選択」または「新しい origin を入力」を提示する
 3. 選択された origin で `select --origin <URL>` を実行する
-   - 未登録 origin の場合、helper が CLI 認証フローを開始し stderr に `auth_url:` を表示してブラウザを開く。ユーザーに「ブラウザで Google 認証を完了してください」と伝える。認証完了後、helper が profile を `~/.publicar/profiles.json` へ保存し、endpoint を repo-local 設定へ保存する
+   - 未登録 origin の場合、`publicar-client` が CLI 認証フローを開始し stderr に `auth_url:` を表示してブラウザを開く。ユーザーに「ブラウザで Google 認証を完了してください」と伝える。認証完了後、`publicar-client` が profile を `~/.publicar/profiles.json` へ保存し、endpoint を repo-local 設定へ保存する
 
-選択・確認は skill (agent) がユーザーと行い、helper は `--origin` を機械入力として受けるだけで対話しない。
+選択・確認は skill (agent) がユーザーと行い、`publicar-client` は `--origin` を機械入力として受けるだけで対話しない。
 
 ### 3. 送る中身の提示
 
-helper を実行する前に、「実行の原則」に従って対象パス・ファイル一覧・合計サイズを提示する。
+`publicar-client` を実行する前に、「実行の原則」に従って対象パス・ファイル一覧・合計サイズを提示する。
 単一 HTML なら 1 ファイルとサイズ、ZIP / directory バンドルなら中身の一覧を出す。
 
 ```bash
@@ -123,7 +123,7 @@ find <ディレクトリ> -type f -not -path "*/.git/*" | head -40; echo "---"; 
 ### 4. デプロイ
 
 ```bash
-node "$HELPER" create-and-deploy --artifact <パス> --title "<タイトル>"
+"$HELPER" create-and-deploy --artifact <パス> --title "<タイトル>"
 ```
 
 - `.html` / `.htm`: 単一 HTML デプロイ
@@ -134,7 +134,7 @@ node "$HELPER" create-and-deploy --artifact <パス> --title "<タイトル>"
 **既存 project への再デプロイ** (`--project-id ID` が指定された場合、comment-loop の revise 後など):
 
 ```bash
-node "$HELPER" deploy --artifact <パス> --project-id <ID> [--profile NAME]
+"$HELPER" deploy --artifact <パス> --project-id <ID> [--profile NAME]
 ```
 
 - project は新規作成されない (project 作成 API を呼ばない)
@@ -156,7 +156,7 @@ directory バンドル (reviewable-html-workbench 等で生成) と判断し、
 手順:
 1. デプロイ対象に `renderer-manifest.json` があるか確認
 2. ある場合、reviewable-html-workbench plugin の配置先を特定
-3. 一時 directory 作成 (mktemp + trap)、publish、helper デプロイまでを **必ず同一 shell invocation 内で実行する**。trap は shell 終了時に発火するため、code block を分割して別々の shell で実行すると publish や deploy の前に一時 directory が削除される。
+3. 一時 directory 作成 (mktemp + trap)、publish、`publicar-client` でのデプロイまでを **必ず同一 shell invocation 内で実行する**。trap は shell 終了時に発火するため、code block を分割して別々の shell で実行すると publish や deploy の前に一時 directory が削除される。
 
 publish の出力先は、**元 directory が属する git repo の root 直下**に mktemp で新規作成した一意な一時 directory を使う (固定名や既存 directory を使わない)。
 
@@ -177,7 +177,7 @@ trap cleanup EXIT
   --root <デプロイ対象> --output "$PUB_TMP")
 
 set -- deploy --artifact "$PUB_TMP/index.html" --project-id "<project ID>" --bundle-root <デプロイ対象>
-node "$HELPER" "$@"
+"$HELPER" "$@"
 ```
 
 **新規公開** (`--project-id` が無い場合。project を新規作成する。project-id を渡さない):
@@ -195,32 +195,32 @@ trap cleanup EXIT
   --root <デプロイ対象> --output "$PUB_TMP")
 
 set -- create-and-deploy --artifact "$PUB_TMP/index.html" --bundle-root <デプロイ対象>
-node "$HELPER" "$@"
+"$HELPER" "$@"
 ```
 
 補足:
-- OS の一時ディレクトリや CWD 基準の出力先は使わない。repo 外へ出力した index.html を helper へ渡すと `not-in-repo` で停止し、派生 artifact の endpoint は元 directory と同じ repo の repo-local 設定に固定する必要があるため
+- OS の一時ディレクトリや CWD 基準の出力先は使わない。repo 外へ出力した index.html を `publicar-client` へ渡すと `not-in-repo` で停止し、派生 artifact の endpoint は元 directory と同じ repo の repo-local 設定に固定する必要があるため
 - 一時 directory は trap の cleanup により、デプロイの成功・失敗にかかわらず shell 終了時に片付けられる。再帰的強制削除は使わず、publish が生成する `index.html` だけを明示 path で削除してから `rmdir -- "$PUB_TMP"` (空 directory のみ削除) を実行する。想定外のファイルがあった場合は削除されず directory が残るため、内容を確認してから手動で片付ける (quote と `--` を必ず付ける)
-- `--bundle-root <元directory>` を両分岐で必ず渡す。一時 directory は削除されるため、helper は projects.json の `localDir` に元 directory、`sourceKind` に `directory` を記録する。helper は bundle-root の実在・非 symlink・`renderer-manifest.json` の存在・artifact と同一 repo を通信前に検証し、別 repo の bundle-root は `bundle-root-mismatch` で通信前に拒否する
+- `--bundle-root <元directory>` を両分岐で必ず渡す。一時 directory は削除されるため、`publicar-client` は projects.json の `localDir` に元 directory、`sourceKind` に `directory` を記録する。`publicar-client` は bundle-root の実在・非 symlink・`renderer-manifest.json` の存在・artifact と同一 repo を通信前に検証し、別 repo の bundle-root は `bundle-root-mismatch` で通信前に拒否する
 
 publish は Python stdlib のみで動作し、外部依存のインストールは不要。
 
-## Node helper の credential と CI
+## `publicar-client` の credential と CI
 
-- API key は従来どおり `~/.publicar/profiles.json` (または CI secret) で管理する。helper は保存済み endpoint と **同一 origin** の credential だけを使う
+- API key は従来どおり `~/.publicar/profiles.json` (または CI secret) で管理する。`publicar-client` は保存済み endpoint と **同一 origin** の credential だけを使う
 - 同一 origin に複数 profile がある場合は `profile-ambiguous` で停止する。ユーザーに選んでもらい `--profile NAME` を付けて再実行する
-- CI (非対話) では実行前に次の 2 点を設定する。未設定なら helper は通信前に失敗する
+- CI (非対話) では実行前に次の 2 点を設定する。未設定なら `publicar-client` は通信前に失敗する
   1. `git config --local publicar.endpoint <origin>` を明示設定
   2. `PUBLICAR_URL` (保存 endpoint と同一 origin) + `PUBLICAR_API_KEY` を secret で注入
-- `PUBLICAR_URL` が保存 endpoint と異なる場合、helper は通信前に `env-endpoint-mismatch` で停止する (環境変数で別 endpoint へ送る手段はない)
+- `PUBLICAR_URL` が保存 endpoint と異なる場合、`publicar-client` は通信前に `env-endpoint-mismatch` で停止する (環境変数で別 endpoint へ送る手段はない)
 
 ## projects.json への同期
 
-deploy 成功時、helper が `~/.publicar/projects.json` の `<profile>/<projectId>` へ
+deploy 成功時、`publicar-client` が `~/.publicar/projects.json` の `<profile>/<projectId>` へ
 `localDir` / `alias` / `url` / `sourceKind` / `lastSyncedAt` を追記する (comment loop が参照する)。
 `profiles.json` は認証情報の管理元として維持され、endpoint 選択の管理元には使われない。
 
-## エラー対処 (helper の error code)
+## エラー対処 (`publicar-client` の error code)
 
 - `endpoint-not-set`: repo に endpoint 未設定。「初回の endpoint 選択」を実施
 - `endpoint-invalid`: 保存値または `--origin` が canonical origin でない。URL を確認

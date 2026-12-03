@@ -1,29 +1,13 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { execFile, spawn } from "node:child_process";
-import { promisify } from "node:util";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
+import { describe, expect, inject, it } from "vitest";
 
 const root = resolve(__dirname, "../..");
 const realSlice = resolve(root, "test/fixtures/skill-chain/real-transcript-slice.jsonl");
 const promptId = "c846cb1a-71ec-4437-af81-6fecee248a39";
-let buildDir: string;
-let binary: string;
-
-beforeAll(async () => {
-  const tmp = resolve(root, "tmp");
-  await mkdir(tmp, { recursive: true });
-  buildDir = await mkdtemp(join(tmp, "publicar-client-"));
-  binary = join(buildDir, "publicar-client");
-  await promisify(execFile)("go", ["build", "-o", binary, "./cmd/publicar-client"], {
-    cwd: resolve(root, "go")
-  });
-}, 60_000);
-
-afterAll(async () => {
-  if (buildDir) await rm(buildDir, { recursive: true, force: true });
-});
+const binary = inject("publicarClientBinary");
 
 type RunResult = {
   code: number | null;
@@ -38,7 +22,8 @@ async function runGuard(
   return new Promise((resolveRun, reject) => {
     const child = spawn(binary, ["hook", "skill-chain-guard"], {
       cwd: root,
-      env: { ...process.env, ...env }
+      env: { ...process.env, ...env },
+      stdio: ["pipe", "pipe", "pipe"]
     });
     let stdout = "";
     let stderr = "";
