@@ -22,6 +22,10 @@ jobs:
         working-directory: plugins/publicar
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.24.x
+          cache: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -29,8 +33,5 @@ jobs:
           cache-dependency-path: plugins/publicar/package-lock.json
       - run: npm ci
       - run: npm test
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Test CI upload client
-        run: python3 -B -m unittest discover -s test/ci -p 'test_*.py' -v
+      - name: Test publicar-client
+        run: go -C go test ./...
