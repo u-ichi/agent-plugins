@@ -14,5 +14,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: publicar-client hook skill-chain-guard")
 		os.Exit(2)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "ci-upload" {
+		os.Exit(runCIUpload(os.Args[2:]))
+	}
 	os.Exit(runDeployCommand(os.Args[1:]))
 }
