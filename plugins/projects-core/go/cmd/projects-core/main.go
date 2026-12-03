@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"projectscore/internal/hooks/configsync"
+	"projectscore/internal/hooks/instructionrefresh"
 )
 
 func env(key, fallback string) string {
@@ -20,7 +21,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-const usage = "usage: projects-core {init --repo <owner>/<name> --project <directory> [--current <file>] | init --remove | reflect | instructions-unchanged [ref] | instruction-size [--repo <owner>/<name>] | hook config-sync}"
+const usage = "usage: projects-core {init --repo <owner>/<name> --project <directory> [--current <file>] | init --remove | reflect | instructions-unchanged [ref] | instruction-size [--repo <owner>/<name>] | hook config-sync | hook instruction-refresh [1|2]}"
 
 func invalid() (int, error) { return 2, errors.New(usage) }
 func main() {
@@ -64,6 +65,9 @@ func run(args []string) (int, error) {
 	args = fs.Args()
 	switch cmd {
 	case "hook":
+		if len(args) > 0 && args[0] == "instruction-refresh" {
+			return instructionrefresh.Run(args[1:], os.Stdin, os.Stdout), nil
+		}
 		if len(args) != 1 || args[0] != "config-sync" {
 			return invalid()
 		}

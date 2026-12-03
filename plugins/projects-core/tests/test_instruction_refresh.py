@@ -47,9 +47,27 @@ class HookTests(unittest.TestCase):
         registered = json.loads((PLUGIN / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
         cls.hooks = {
             event: [group for group in groups
-                    if any("instruction-refresh.py" in hook["command"] for hook in group["hooks"])]
+                    if any("hook instruction-refresh" in hook["command"] for hook in group["hooks"])]
             for event, groups in registered.items()
         }
+
+        cache = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cache.cleanup)
+        cls.cache = cache.name
+        source_hash = subprocess.check_output(
+            [PLUGIN / "tools/projects-core", "--source-hash"], text=True,
+            env={**os.environ, "XDG_CACHE_HOME": cls.cache},
+        ).strip()
+        go_dir = PLUGIN / "go"
+        goos, goarch = subprocess.check_output(
+            ["go", "env", "GOHOSTOS", "GOHOSTARCH"], cwd=go_dir, text=True,
+        ).split()
+        binary = Path(cls.cache) / "projects-core" / source_hash / f"projects-core-{goos}-{goarch}"
+        binary.parent.mkdir(parents=True)
+        subprocess.run(
+            ["go", "build", "-o", binary, "./cmd/projects-core"], cwd=go_dir, check=True,
+            env={**os.environ, "GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0"},
+        )
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -62,7 +80,7 @@ class HookTests(unittest.TestCase):
             key: value for key, value in os.environ.items()
             if not key.startswith("INSTRUCTION_REFRESH_") and key != "CLAUDE_CODE_PROJECTS_SESSION"
         }
-        self.env.update(HOME=str(self.home), CLAUDE_PLUGIN_ROOT=str(PLUGIN),
+        self.env.update(HOME=str(self.home), XDG_CACHE_HOME=self.cache, CLAUDE_PLUGIN_ROOT=str(PLUGIN),
                         INSTRUCTION_REFRESH_STATE_DIR=str(self.state))
 
     def run_hook(self, hook, registered, **overrides):

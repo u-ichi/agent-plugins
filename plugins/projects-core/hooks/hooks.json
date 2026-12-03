@@ -6,11 +6,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/instruction-refresh.py\" 1"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/tools/projects-core\" hook instruction-refresh 1"
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/instruction-refresh.py\" 2"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/tools/projects-core\" hook instruction-refresh 2"
           }
         ]
       }
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/instruction-refresh.py\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/tools/projects-core\" hook instruction-refresh"
           }
         ]
       }
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/instruction-refresh.py\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/tools/projects-core\" hook instruction-refresh"
           }
         ]
       }
@@ -42,7 +42,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/instruction-refresh.py\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/tools/projects-core\" hook instruction-refresh"
           }
         ]
       },
