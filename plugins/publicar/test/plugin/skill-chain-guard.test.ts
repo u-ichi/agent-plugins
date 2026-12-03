@@ -1,13 +1,29 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { spawn } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const root = resolve(__dirname, "../..");
-const script = resolve(root, "hooks/pre-skill-chain-guard.sh");
 const realSlice = resolve(root, "test/fixtures/skill-chain/real-transcript-slice.jsonl");
 const promptId = "c846cb1a-71ec-4437-af81-6fecee248a39";
+let buildDir: string;
+let binary: string;
+
+beforeAll(async () => {
+  const tmp = resolve(root, "tmp");
+  await mkdir(tmp, { recursive: true });
+  buildDir = await mkdtemp(join(tmp, "publicar-client-"));
+  binary = join(buildDir, "publicar-client");
+  await promisify(execFile)("go", ["build", "-o", binary, "./cmd/publicar-client"], {
+    cwd: resolve(root, "go")
+  });
+}, 60_000);
+
+afterAll(async () => {
+  if (buildDir) await rm(buildDir, { recursive: true, force: true });
+});
 
 type RunResult = {
   code: number | null;
@@ -20,7 +36,7 @@ async function runGuard(
   env: Record<string, string | undefined> = {}
 ): Promise<RunResult> {
   return new Promise((resolveRun, reject) => {
-    const child = spawn("bash", [script], {
+    const child = spawn(binary, ["hook", "skill-chain-guard"], {
       cwd: root,
       env: { ...process.env, ...env }
     });
@@ -84,7 +100,7 @@ function removePreviousSkill(lines: Record<string, unknown>[]): Record<string, u
   return structuredClone([lines[0], lines[3], lines[4]]);
 }
 
-describe("pre-skill-chain-guard", () => {
+describe("skill-chain-guard", () => {
   it("A: allows non-publicar skill calls", async () => {
     const dir = await mkdtemp(join(tmpdir(), "publicar-guard-"));
     try {

@@ -1,0 +1,187 @@
+#!/bin/sh
+# Launcher for the Go publicar-client binary. Uses a cached binary, a release asset,
+# or a local build.
+release_repo="u-ichi/agent-plugins"
+
+here=$(cd "$(dirname "$0")" && pwd) || exit 1
+CLAUDE_PLUGIN_ROOT=$(cd "$here/.." && pwd) || exit 1
+export CLAUDE_PLUGIN_ROOT
+godir="$here/../go"
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi
+}
+
+compute_hash() {
+  (
+    cd "$godir" || exit 1
+    LC_ALL=C find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+      printf '%s\n' "$f"
+      cat "$f"
+    done
+  ) | sha256 | cut -c1-12
+}
+
+# The record's mtime marks the start of hashing. Check both timestamps so
+# find notices directory changes and overwrites that preserve file mtimes.
+source_hash() {
+  [ -d "$godir" ] || { echo "publicar-client: no go sources at $godir" >&2; return 1; }
+  root="${XDG_CACHE_HOME:-$HOME/.cache}/publicar-client"
+  key=$(sha256 <<EOF
+$godir
+EOF
+)
+  key=${key%% *}
+  key=${key%"${key#????????????????}"}
+  rec="$root/source-hash.$key"
+  if [ -r "$rec" ] && read -r h <"$rec" && [ "${#h}" -eq 12 ]; then
+    case $h in *[!0-9a-f]*) ;; *)
+      changed=$(find "$godir" \( -newer "$rec" -o -cnewer "$rec" \) -print -quit 2>/dev/null) && [ -z "$changed" ] \
+        && { printf '%s\n' "$h"; return 0; }
+    esac
+  fi
+  hash_tmp=
+  if mkdir -p "$root" 2>/dev/null; then
+    hash_tmp=$(mktemp -d "$root/.source-hash.XXXXXX" 2>/dev/null) || hash_tmp=
+    if [ -n "$hash_tmp" ] && ! ( : >"$hash_tmp/record" ) 2>/dev/null; then
+      rmdir "$hash_tmp"
+      hash_tmp=
+    fi
+  fi
+  h=$(compute_hash)
+  hash_rc=$?
+  if [ -n "$hash_tmp" ]; then
+    if [ "$hash_rc" -eq 0 ]; then
+      { printf '%s\n' "$h" >"$hash_tmp/record" && touch -r "$hash_tmp" "$hash_tmp/record" &&
+        mv -f "$hash_tmp/record" "$rec"; } 2>/dev/null
+    fi
+    rm -rf "$hash_tmp"
+  fi
+  [ "$hash_rc" -eq 0 ] || return "$hash_rc"
+  printf '%s\n' "$h"
+}
+
+if [ "${1:-}" = "--source-hash" ]; then
+  source_hash
+  exit $?
+fi
+
+hash=$(source_hash) || exit 1
+
+case $(uname -s) in
+  Linux) goos=linux ;;
+  Darwin) goos=darwin ;;
+  *) goos=$(uname -s | tr '[:upper:]' '[:lower:]') ;;
+esac
+case $(uname -m) in
+  x86_64|amd64) goarch=amd64 ;;
+  arm64|aarch64) goarch=arm64 ;;
+  *) goarch=$(uname -m) ;;
+esac
+
+asset="publicar-client-$goos-$goarch"
+dir="${XDG_CACHE_HOME:-$HOME/.cache}/publicar-client/$hash"
+bin="$dir/$asset"
+
+if [ -x "$bin" ]; then
+  exec "$bin" "$@"
+fi
+
+mkdir -p "$dir" || { echo "publicar-client: no binary for $hash $goos-$goarch: cannot create $dir" >&2; exit 1; }
+tmp=$(mktemp -d "$dir/.dl.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+tag="publicar-client-$hash"
+reason=""
+shared=
+if [ -d /mnt/project-files ]; then shared="/mnt/project-files/publicar-client-bin/$hash"; fi
+
+download_gh() {
+  command -v gh >/dev/null 2>&1 || { reason="gh not found"; return 1; }
+  gh release download "$tag" -R "$release_repo" -p "$asset" -p SHA256SUMS --clobber -D "$tmp" >/dev/null 2>&1 \
+    || { reason="gh release download $tag failed"; return 1; }
+}
+
+download_public() {
+  url="https://github.com/$release_repo/releases/download/$tag"
+  curl -fsSL "$url/$asset" -o "$tmp/$asset" && curl -fsSL "$url/SHA256SUMS" -o "$tmp/SHA256SUMS"
+}
+
+verify_download() {
+  [ -s "$1" ] || { reason="empty download"; return 1; }
+  [ -f "$2" ] || { reason="SHA256SUMS missing in $tag"; return 1; }
+  actual=$(sha256 <"$1") || { reason="could not hash $asset"; return 1; }
+  if ! LC_ALL=C awk -v name="$asset" -v hash="${actual%% *}" '
+    substr($0, 65, 2) ~ /^ [ *]$/ && substr($0, 67) == name {
+      matches++
+      valid = tolower(substr($0, 1, 64)) == hash
+    }
+    END { exit !(matches == 1 && valid) }
+  ' <"$2"; then
+    reason="SHA256SUMS does not match $asset"
+    return 1
+  fi
+}
+
+restore_shared() (
+  [ -n "$shared" ] && [ -f "$shared/$asset" ] && [ -f "$shared/SHA256SUMS" ] &&
+    cp "$shared/$asset" "$tmp/.shared" &&
+    verify_download "$tmp/.shared" "$shared/SHA256SUMS" &&
+    mv -f "$tmp/.shared" "$tmp/$asset"
+) 2>/dev/null
+
+publish_shared() (
+  [ -n "$shared" ] || exit 0
+  umask 022
+  mkdir -p "$shared" && [ -w "$shared" ] || exit 1
+  stage=
+  lock="$shared/.publish"
+  retries=10
+  while ! mkdir "$lock"; do
+    [ "$retries" -gt 0 ] || exit 1
+    retries=$((retries - 1))
+    sleep 0.1 || exit 1
+  done
+  trap 'if [ -n "$stage" ]; then rm -rf "$stage"; fi; rmdir "$lock"' EXIT
+  trap 'exit 1' HUP INT TERM
+
+  verify_download "$shared/$asset" "$shared/SHA256SUMS" && exit 0
+  stage=$(mktemp -d "$shared/.bin.XXXXXX") || exit 1
+  cp "$bin" "$stage/$asset" && chmod 755 "$stage/$asset" || exit 1
+  digest=$(sha256 <"$stage/$asset") || exit 1
+  if [ -e "$shared/SHA256SUMS" ]; then
+    LC_ALL=C awk -v name="$asset" 'substr($0, 67) != name' \
+      <"$shared/SHA256SUMS" >"$stage/SHA256SUMS" || exit 1
+  fi
+  printf '%s  %s\n' "${digest%% *}" "$asset" >>"$stage/SHA256SUMS" &&
+    mv -f "$stage/$asset" "$shared/" &&
+    mv -f "$stage/SHA256SUMS" "$shared/"
+) 2>/dev/null || :
+
+build_local() {
+  command -v go >/dev/null 2>&1 || { reason="$reason; go not found"; return 1; }
+  rm -f "$tmp/$asset"
+  build_err=$(cd "$godir" && CGO_ENABLED=0 go build -o "$tmp/$asset" ./cmd/publicar-client 2>&1 >/dev/null) \
+    || { reason="$reason; go build failed: $(printf '%s' "$build_err" | tail -c 300)"; return 1; }
+}
+
+publish=false
+if restore_shared || {
+  publish=true
+  { download_public && verify_download "$tmp/$asset" "$tmp/SHA256SUMS"; } ||
+    { download_gh && verify_download "$tmp/$asset" "$tmp/SHA256SUMS"; }
+} || {
+  build_local
+}; then
+  if [ -s "$tmp/$asset" ]; then
+    if chmod +x "$tmp/$asset" && mv -f "$tmp/$asset" "$bin"; then
+      if "$publish"; then publish_shared; fi
+      rm -rf "$tmp" && exec "$bin" "$@"
+    fi
+    reason="cannot install binary at $bin"
+  else
+    reason="empty binary"
+  fi
+fi
+echo "publicar-client: no binary for $hash $goos-$goarch: $reason" >&2
+exit 1
