@@ -166,24 +166,31 @@ type compactRecord struct {
 	Delivered    map[string]*string `json:"delivered"`
 }
 
+type pendingSkill struct {
+	ID      string `json:"id,omitempty"`
+	Name    string `json:"name"`
+	Retries int    `json:"retries"`
+}
+
 type state struct {
-	Files          *ledger           `json:"files"`
-	Before         *ledger           `json:"before"`
-	After          *ledger           `json:"after"`
-	SkillBases     []string          `json:"skill_bases"`
-	Instructions   *string           `json:"instructions,omitempty"`
-	SkillPaths     map[string]string `json:"skill_paths,omitempty"`
-	SkillReads     []string          `json:"skill_reads,omitempty"`
-	SkillNotice    []string          `json:"skill_notice,omitempty"`
-	SkillMD        *ledger           `json:"skill_md,omitempty"`
-	LiveSkills     *ledger           `json:"live_skills,omitempty"`
-	Sending        *progress         `json:"sending,omitempty"`
-	SourceCursor   *progress         `json:"source_cursor,omitempty"`
-	MarkdownCursor *progress         `json:"markdown_cursor,omitempty"`
-	SourceRevision  *string           `json:"source_revision,omitempty"`
-	RecoveredReads  bool              `json:"recovered_reads,omitempty"`
-	RecoveredSkills bool              `json:"recovered_skills,omitempty"`
-	Compact         *compactRecord    `json:"compact,omitempty"`
+	Files               *ledger           `json:"files"`
+	Before              *ledger           `json:"before"`
+	After               *ledger           `json:"after"`
+	SkillBases          []string          `json:"skill_bases"`
+	Instructions        *string           `json:"instructions,omitempty"`
+	SkillPaths          map[string]string `json:"skill_paths,omitempty"`
+	SkillReads          []string          `json:"skill_reads,omitempty"`
+	SkillNotice         []string          `json:"skill_notice,omitempty"`
+	SkillMD             *ledger           `json:"skill_md,omitempty"`
+	LiveSkills          *ledger           `json:"live_skills,omitempty"`
+	Sending             *progress         `json:"sending,omitempty"`
+	SourceCursor        *progress         `json:"source_cursor,omitempty"`
+	MarkdownCursor      *progress         `json:"markdown_cursor,omitempty"`
+	SourceRevision      *string           `json:"source_revision,omitempty"`
+	RecoveredReads      bool              `json:"recovered_reads,omitempty"`
+	SkillTranscriptRows *int              `json:"skill_transcript_rows,omitempty"`
+	PendingSkills       []pendingSkill    `json:"pending_skills,omitempty"`
+	Compact             *compactRecord    `json:"compact,omitempty"`
 }
 
 func statePath(event object) string {

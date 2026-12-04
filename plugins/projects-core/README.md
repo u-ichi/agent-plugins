@@ -193,8 +193,8 @@ Claude Projects で品質を保ちながら手戻りと確認を減らすため�
 
 hook `projects-core hook instruction-refresh` が、コーディネーターとスレッドの会話に入っている指示を `main` の今の中身に保つ。設定は無く、初期設定をしていないプロジェクトでも動く。
 
-- compact の後に、プロジェクト指示の全文と、Read ツールなどで全文を読んだ plugin のファイル（`SKILL.md` など）の今の中身を入れ直す。
-- 会話の途中で、プロジェクト指示の末尾の `原文:` 行の SHA が変わったら今のプロジェクト指示の全文を、plugin の新しいバージョンが届いたら Skill ツールで呼んだ skill の `SKILL.md` と全文を読んだファイルの今の中身を、1回だけ入れる。
+- compact の後に、プロジェクト指示の全文と、Read ツールや Bash で全文を読んだ plugin の Markdown の今の中身を入れ直す。Bash のコマンド置換でパスを決めた読み取りも対象にする。
+- 会話の途中で、プロジェクト指示の末尾の `原文:` 行の SHA が変わったら今のプロジェクト指示の全文を入れる。plugin の新しいバージョンが届いたら、Skill ツールで呼んだ skill の `SKILL.md` と全文を読んだファイルのうち、新しい本文がまだ会話にないものを1回だけ入れる。
 - プロセスの再開をはさんだ compact の後に Claude Code の不具合で付け直されない skill について、Skill ツールでの呼び直しを求める。
 
 どの tool の呼び出しも止めず、hook の出力の `additionalContext`（Claude Code が会話に足す文）で中身を足すだけである。動きの詳細、測定と観測の結果は [スレッドへの入れ直しの hook](docs/instruction-refresh.md) にある。

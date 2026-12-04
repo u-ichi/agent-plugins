@@ -203,7 +203,7 @@ func (env environment) inject(s *state, t *transcript, reading string) (string, 
 			continue
 		}
 		path := currentMarkdown(id, entry.key, manifests)
-		if reading != "" && realPath(path, "") == reading {
+		if (reading != "" || len(s.PendingSkills) > 0) && env.deferMarkdown(s, realPath(path, ""), reading) {
 			deferred = deferred || s.Sending != nil && s.Sending.Key == entry.key
 			continue
 		}
@@ -225,7 +225,7 @@ func (env environment) inject(s *state, t *transcript, reading string) (string, 
 		if filepath.Base(path) == "SKILL.md" {
 			if skill {
 				content = renderSkill(content, path)
-				prefix := skillPrefixLength(stringValue(t.skills.values[skillPath]), content)
+				prefix := skillPrefixLength(stringValue(t.skills.values[skillPath]), content, skillPlaceholder)
 				if prefix == len(content) {
 					entry.list.set(entry.key, version)
 					changed = true
@@ -315,7 +315,15 @@ func (env environment) projectSource() (string, string) {
 }
 
 func (env environment) recoverLiveSkills(event object, s *state) {
-	skills, foundBases := env.transcriptSkills(event)
+	if s.SkillTranscriptRows != nil && len(s.PendingSkills) == 0 {
+		return
+	}
+	after := 0
+	if s.SkillTranscriptRows != nil {
+		after = *s.SkillTranscriptRows
+	}
+	skills, foundBases, rows := transcriptSkills(event, after)
+	s.SkillTranscriptRows = &rows
 	if len(foundBases) > 0 {
 		bases := make(map[string]bool)
 		for _, base := range s.SkillBases {
@@ -326,7 +334,7 @@ func (env environment) recoverLiveSkills(event object, s *state) {
 		}
 		s.SkillBases = sortedKeys(bases)
 	}
-	if len(skills.keys) == 0 {
+	if len(skills) == 0 {
 		return
 	}
 	var existing indexed[fileEntry]
@@ -334,14 +342,22 @@ func (env environment) recoverLiveSkills(event object, s *state) {
 	env.track(&existing, s.LiveSkills)
 	env.track(&existing, s.Files)
 	manifests := make(manifests)
-	for _, id := range skills.keys {
-		skill := skills.values[id]
+	for _, skill := range skills {
+		if i := slices.IndexFunc(s.PendingSkills, func(p pendingSkill) bool {
+			if p.ID != "" && skill.id != "" {
+				return p.ID == skill.id
+			}
+			return sameSkillName(p.Name, skill.name)
+		}); i >= 0 {
+			s.PendingSkills = slices.Delete(s.PendingSkills, i, i+1)
+		}
 		if skill.name != "" {
 			if s.SkillPaths == nil {
 				s.SkillPaths = make(map[string]string)
 			}
 			s.SkillPaths[skill.name] = skill.base
 		}
+		id := env.identity(skill.path)
 		if id.account == "" {
 			continue
 		}
@@ -351,35 +367,47 @@ func (env environment) recoverLiveSkills(event object, s *state) {
 		if hasCurrent {
 			currentVersion = digest(currentRaw)
 		}
-		version := ""
-		if raw, ok := readText(skill.path); ok && skillMatches(skill.body, raw, skill.path) {
+		raw, ok := currentRaw, hasCurrent
+		if skill.path != currentPath {
+			raw, ok = readText(skill.path)
+		}
+		var version string
+		if ok && skillMatches(skill.body, raw, skill.path) {
 			version = digest(raw)
-		} else if hasCurrent && skillMatches(skill.body, currentRaw, currentPath) {
-			version = currentVersion
 		} else {
 			version = "rendered:" + digest(skill.body)
-		}
-		if prev, tracked := existing.values[id]; tracked {
-			if prev.list == s.LiveSkills && currentVersion != "" && version == currentVersion {
-				s.LiveSkills.set(prev.key, version)
+			if hasCurrent && skill.path != currentPath {
+				rendered := renderSkill(currentRaw, currentPath)
+				if skillPrefixLength(skill.body, rendered, skillPlaceholder) == len(rendered) {
+					version = currentVersion
+				}
 			}
-			continue
 		}
-		if s.LiveSkills == nil {
-			s.LiveSkills = new(ledger)
+		if currentVersion != "" && version == currentVersion {
+			env.rememberDelivery(s, currentPath, version, true)
+			existing.set(id, fileEntry{s.LiveSkills, currentPath})
+		} else if _, tracked := existing.values[id]; !tracked {
+			if s.LiveSkills == nil {
+				s.LiveSkills = new(ledger)
+			}
+			s.LiveSkills.set(skill.path, version)
+			existing.set(id, fileEntry{s.LiveSkills, skill.path})
 		}
-		s.LiveSkills.set(skill.path, version)
 	}
 }
 
-func resolveSkillReading(env environment, s *state, requested string) string {
+func sameSkillName(a, b string) bool {
+	return a == b || a == shortName(b) || b == shortName(a)
+}
+
+func resolveSkillBase(s *state, requested string) string {
 	if requested == "" || s == nil || len(s.SkillPaths) == 0 {
 		return ""
 	}
 	base := s.SkillPaths[requested]
 	if base == "" {
 		for recorded, candidate := range s.SkillPaths {
-			if recorded == requested || recorded == shortName(requested) || requested == shortName(recorded) {
+			if sameSkillName(recorded, requested) {
 				if base != "" && base != candidate {
 					return ""
 				}
@@ -387,6 +415,11 @@ func resolveSkillReading(env environment, s *state, requested string) string {
 			}
 		}
 	}
+	return base
+}
+
+func (env environment) resolveSkillReading(s *state, requested string) string {
+	base := resolveSkillBase(s, requested)
 	if base == "" {
 		return ""
 	}
@@ -394,9 +427,36 @@ func resolveSkillReading(env environment, s *state, requested string) string {
 	return realPath(currentMarkdown(env.identity(path), path, make(manifests)), "")
 }
 
-func (env environment) liveUpdates(event object, s *state, reading string) string {
+func (env environment) deferMarkdown(s *state, path, reading string) bool {
+	if path == reading && reading != "" {
+		return true
+	}
+	if filepath.Base(path) != "SKILL.md" {
+		return false
+	}
+	id := env.identity(path)
+	for _, pending := range s.PendingSkills {
+		if base := resolveSkillBase(s, pending.Name); base != "" {
+			if env.identity(filepath.Join(base, "SKILL.md")) == id {
+				return true
+			}
+		} else if id.account != "" {
+			name := filepath.Base(filepath.Dir(path))
+			if pending.Name == name || pending.Name == id.plugin+":"+name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func postSkill(event object) bool {
+	return event["hook_event_name"] == "PostToolUse" && event["tool_name"] == "Skill"
+}
+
+func (env environment) recoverLiveContext(event object, s *state) {
 	if !env.projects {
-		return ""
+		return
 	}
 	hasTranscript := isFile(stringValue(event["transcript_path"]))
 	if !s.RecoveredReads && hasTranscript {
@@ -414,15 +474,25 @@ func (env environment) liveUpdates(event object, s *state, reading string) strin
 		}
 		s.RecoveredReads = true
 	}
-	isPostSkill := stringValue(event["hook_event_name"]) == "PostToolUse" && stringValue(event["tool_name"]) == "Skill"
-	if isPostSkill && reading == "" && !failed(fields(event["tool_response"])) {
-		reading = resolveSkillReading(env, s, stringValue(fields(event["tool_input"])["skill"]))
+	if postSkill(event) {
+		return
 	}
-	if !s.RecoveredSkills && !isPostSkill && hasTranscript {
+	if hasTranscript {
 		env.recoverLiveSkills(event, s)
-		s.RecoveredSkills = true
 	}
+	for i := range s.PendingSkills {
+		s.PendingSkills[i].Retries--
+	}
+	s.PendingSkills = slices.DeleteFunc(s.PendingSkills, func(p pendingSkill) bool { return p.Retries <= 0 })
+}
 
+func (env environment) liveUpdates(event object, s *state, reading string) string {
+	if !env.projects {
+		return ""
+	}
+	if postSkill(event) && !failed(fields(event["tool_response"])) {
+		reading = env.resolveSkillReading(s, stringValue(fields(event["tool_input"])["skill"]))
+	}
 	source, sourcePath := env.projectSource()
 	if revision := sourceRevision(source); revision != "" {
 		if s.SourceRevision == nil {
@@ -462,7 +532,7 @@ func (env environment) liveUpdates(event object, s *state, reading string) strin
 			continue
 		}
 		path := filepath.Join(folder, id.relative)
-		if path == reading || realPath(path, "") != path || path == sourcePath {
+		if env.deferMarkdown(s, path, reading) || realPath(path, "") != path || path == sourcePath {
 			continue
 		}
 		body, ok := readText(path)
@@ -533,9 +603,10 @@ func (env environment) preToolUse(event object) string {
 		notice  string
 	}
 	result, edited := editState(env.stateFile(), func(s *state) reply {
+		env.recoverLiveContext(event, s)
 		activeReading := reading
 		if tool == "Skill" && activeReading == "" {
-			activeReading = resolveSkillReading(env, s, stringValue(args["skill"]))
+			activeReading = env.resolveSkillReading(s, stringValue(args["skill"]))
 		}
 		notice := env.checkSkills(event, t, s, activeReading)
 		if notice.text != "" {

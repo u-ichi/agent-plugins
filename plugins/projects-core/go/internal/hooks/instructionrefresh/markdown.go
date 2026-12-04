@@ -275,6 +275,7 @@ func chunks(text string, budget int) []string {
 
 var skillFrontmatter = regexp.MustCompile(`(?ms)\A---[\t\v\f\r\p{Z}\x{0085}\x{001c}-\x{001f}]*\n.*?^---[\t\v\f\r\p{Z}\x{0085}\x{001c}-\x{001f}]*(?:\n|\z)`)
 var skillPlaceholder = regexp.MustCompile(`\$ARGUMENTS(?:\[\p{Nd}+\])?|\$\p{Nd}+|\$\{[A-Za-z_][A-Za-z_0-9]*\}`)
+var skillExpansion = regexp.MustCompile(skillPlaceholder.String() + "|!`[^`]+`")
 var skillArguments = regexp.MustCompile(`(?:^|\n)ARGUMENTS: [^\n]*\z`)
 
 const skillTruncation = "[... skill content truncated for compaction"
@@ -287,10 +288,10 @@ func expandSkillDir(text, path string) string {
 	return strings.ReplaceAll(text, "${CLAUDE_SKILL_DIR}", filepath.Dir(path))
 }
 
-func skillPrefixLength(attached, current string) int {
+func skillPrefixLength(attached, current string, expansions *regexp.Regexp) int {
 	body, _, truncated := strings.Cut(attached, skillTruncation)
 	body = strip(body)
-	parts := skillPlaceholder.Split(current, -1)
+	parts := expansions.Split(current, -1)
 	first, last := parts[0], parts[len(parts)-1]
 	if truncated {
 		if strings.HasPrefix(first, body) {
@@ -300,7 +301,7 @@ func skillPrefixLength(attached, current string) int {
 			return -1
 		}
 		remaining := body[len(first):]
-		for i, match := range skillPlaceholder.FindAllStringIndex(current, -1) {
+		for i, match := range expansions.FindAllStringIndex(current, -1) {
 			literal := parts[i+1]
 			if literal == "" {
 				continue

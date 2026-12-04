@@ -223,7 +223,6 @@ func catContent(path, stdout string) string {
 }
 
 func (env environment) markDelivered(s *state, path string, shown any, skillBody *string) {
-	id := env.identity(path)
 	text, ok := shown.(string)
 	if !ok {
 		text, ok = readText(path)
@@ -232,17 +231,20 @@ func (env environment) markDelivered(s *state, path string, shown any, skillBody
 	if ok && (skillBody == nil || skillMatches(*skillBody, text, path)) {
 		version = digest(text)
 	}
-	if skillBody != nil && version != "" && env.projects && id.account != "" {
-		if s.LiveSkills == nil {
-			s.LiveSkills = new(ledger)
-		}
-		s.LiveSkills.set(path, version)
+	env.rememberDelivery(s, path, version, skillBody != nil)
+}
+
+func (env environment) rememberDelivery(s *state, path, version string, skill bool) {
+	id := env.identity(path)
+	liveSkill := skill && version != "" && env.projects && id.account != ""
+	if liveSkill && s.LiveSkills == nil {
+		s.LiveSkills = new(ledger)
 	}
 	if s.MarkdownCursor != nil && s.MarkdownCursor.Path == path {
 		s.MarkdownCursor = nil
 	}
-	for _, list := range []*ledger{s.Files, s.SkillMD} {
-		if list == nil {
+	for _, list := range []*ledger{s.Files, s.SkillMD, s.LiveSkills} {
+		if list == nil || list == s.LiveSkills && skill && !liveSkill {
 			continue
 		}
 		var matching []string
@@ -251,7 +253,7 @@ func (env environment) markDelivered(s *state, path string, shown any, skillBody
 				matching = append(matching, old)
 			}
 		}
-		if len(matching) == 0 && (list != s.Files || skillBody != nil) {
+		if len(matching) == 0 && !(list == s.Files && !skill || list == s.LiveSkills && liveSkill) {
 			continue
 		}
 		for _, old := range matching {
@@ -267,8 +269,10 @@ func (env environment) markDelivered(s *state, path string, shown any, skillBody
 
 func skillMatches(body, text, path string) bool {
 	rendered := renderSkill(text, path)
-	return skillPrefixLength(body, rendered) == len(rendered)
+	return skillPrefixLength(body, rendered, skillExpansion) == len(rendered)
 }
+
+const skillRecoveryRetries = 8
 
 func (env environment) recordSkill(event, args object, response any) {
 	requested := stringValue(args["skill"])
@@ -302,8 +306,13 @@ func (env environment) recordSkill(event, args object, response any) {
 				delivered = true
 			}
 		}
-		if !delivered {
-			s.RecoveredSkills = false
+		if !delivered && env.projects {
+			id := stringValue(event["tool_use_id"])
+			if !slices.ContainsFunc(s.PendingSkills, func(p pendingSkill) bool {
+				return p.ID == id && p.Name == name
+			}) {
+				s.PendingSkills = append(s.PendingSkills, pendingSkill{id, name, skillRecoveryRetries})
+			}
 		}
 		s.SkillBases = sortedKeys(bases)
 		return struct{}{}

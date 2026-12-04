@@ -1097,5 +1097,165 @@ class HookTests(unittest.TestCase):
         self.assertIsNone(self.pre("Bash"))
 
 
+    def synced_skill(self, generation, body):
+        self.env["CLAUDE_CODE_PROJECTS_SESSION"] = "1"
+        account = self.plugins / "synced/main"
+        folder = "sample" if generation == 1 else f"sample~g{generation}"
+        self.write(account / "manifest.json", json.dumps({"plugins": [
+            {"name": "sample", "version": str(generation), "generation": generation}]}))
+        return self.write(account / folder / "skills/rules/SKILL.md", body)
+
+    def skill_call(self, call_id):
+        row = calls("rules")
+        row["message"]["content"][0]["id"] = call_id
+        return row
+
+    def skill_body(self, path, call_id, body=None):
+        if body is None:
+            body = path.read_text(encoding="utf-8")
+        return user(f"Base directory for this skill: {path.parent}\n\n{body}",
+                    isMeta=True, sourceToolUseID=call_id)
+
+    def test_cold_skill_recall_defers_live_injection(self):
+        old = self.synced_skill(1, "Old instructions.\n")
+        self.write_transcript(self.skill_call("old"), self.skill_body(old, "old"))
+        self.synced_skill(2, "New instructions.\n")
+
+        self.assertIsNone(self.pre("Skill", tool_input={"skill": "rules"}))
+
+    def test_skill_recall_supersedes_whole_read(self):
+        old = self.synced_skill(1, "Old instructions.\n")
+        self.write_transcript(self.skill_call("old"), self.skill_body(old, "old"))
+        self.assertIsNone(self.post_read(old))
+        new = self.synced_skill(2, "New instructions.\n")
+
+        self.assertIsNone(self.pre("Skill", tool_input={"skill": "rules"}))
+        self.assertIsNone(self.post("Skill", {"skill": "rules"}, {"success": True}))
+        self.write_transcript(self.skill_call("old"), self.skill_body(old, "old"),
+                              self.skill_call("new"), self.skill_body(new, "new"))
+        self.assertIsNone(self.pre("Bash"))
+        latest_text = "Latest instructions.\n"
+        self.synced_skill(3, latest_text)
+        self.assertIn(latest_text, self.submit("next")["additionalContext"])
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_cold_recovery_prefers_current_skill_body_to_old_whole_read(self):
+        old_text = "Old instructions.\n"
+        old = self.synced_skill(1, old_text)
+        new = self.synced_skill(2, "New instructions.\n")
+        self.write_transcript(
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Read", "id": "r1",
+                 "input": {"file_path": str(old)}}]}},
+            user([{"type": "tool_result", "tool_use_id": "r1", "content": old_text}],
+                 toolUseResult={"file": {"startLine": 1, "numLines": 1, "totalLines": 1,
+                                         "content": old_text}}),
+            self.skill_call("new"), self.skill_body(new, "new"),
+        )
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_whole_skill_delivery_ends_split_injection(self):
+        old = self.synced_skill(1, "Old instructions.\n")
+        self.write_transcript(self.skill_call("old"), self.skill_body(old, "old"))
+        self.assertIsNone(self.pre("Bash"))
+        new = self.synced_skill(2, ("新しい手順 " + "📝" * 24 + "\n") * 400)
+        first = self.submit("next")["additionalContext"]
+        self.assertIn("1/4", first)
+        self.assertLessEqual(len(first.encode("utf-16-le")) // 2, 9000)
+
+        self.assertIsNone(self.pre("Skill", tool_input={"skill": "rules"}))
+        self.assertIsNone(self.post("Skill", {"skill": "rules"}, {"success": True}))
+        self.write_transcript(self.skill_call("old"), self.skill_body(old, "old"),
+                              self.skill_call("new"), self.skill_body(new, "new"))
+        for _ in range(4):
+            self.assertIsNone(self.pre("Bash"))
+
+    def test_late_old_skill_body_triggers_update_on_next_prompt(self):
+        old = self.synced_skill(1, "Old instructions.\n")
+        rows = [user("begin"), self.skill_call("old")]
+        self.write_transcript(*rows)
+        self.assertIsNone(self.submit("begin"))
+        self.assertIsNone(self.post("Skill", {"skill": "rules"}, {"success": True},
+                                    tool_use_id="old"))
+        self.assertIsNone(self.pre("Bash"))
+        self.write_transcript(*rows, self.skill_body(old, "old"))
+
+        new_text = "New instructions.\n"
+        self.synced_skill(2, new_text)
+        out = self.submit("next")
+        self.assertIsNotNone(out)
+        self.assertIn(new_text, out["additionalContext"])
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_late_current_skill_body_defers_live_injection(self):
+        old = self.synced_skill(1, "Old instructions.\n")
+        rows = [self.skill_call("old"), self.skill_body(old, "old")]
+        self.write_transcript(*rows)
+        self.assertIsNone(self.pre("Bash"))
+        new = self.synced_skill(2, "New instructions.\n")
+        args = {"skill": "rules"}
+        self.assertIsNone(self.pre("Skill", tool_input=args))
+        rows.append(self.skill_call("new"))
+        self.write_transcript(*rows)
+        self.assertIsNone(self.post("Skill", args, {"success": True}, tool_use_id="new"))
+        self.assertIsNone(self.pre("Bash"))
+
+        self.write_transcript(*rows, self.skill_body(new, "new"))
+        self.assertIsNone(self.pre("Bash"))
+        latest_text = "Latest instructions.\n"
+        self.synced_skill(3, latest_text)
+        self.assertIn(latest_text, self.submit("next")["additionalContext"])
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_missing_skill_body_eventually_releases_pending_update(self):
+        old = self.synced_skill(1, "Old instructions.\n")
+        self.write_transcript(self.skill_call("old"), self.skill_body(old, "old"))
+        self.assertIsNone(self.pre("Bash"))
+        new_text = "New instructions.\n"
+        self.synced_skill(2, new_text)
+        args = {"skill": "rules"}
+        self.assertIsNone(self.pre("Skill", tool_input=args))
+        self.assertIsNone(self.post("Skill", args, {"success": True}, tool_use_id="missing"))
+        self.assertIsNone(self.pre("Bash"))
+        self.transcript.unlink()
+        contexts = [out["additionalContext"] for _ in range(20) if (out := self.pre("Bash"))]
+        self.assertEqual(len(contexts), 1)
+        self.assertIn(new_text, contexts[0])
+
+    def test_compact_recovers_bash_subshell_read_without_state(self):
+        skill = self.synced_skill(1, "Skill instructions.\n")
+        old_text = "The original notes were read in full.\n" * 12
+        self.write(skill.with_name("notes.md"), old_text)
+        cmd = f'cat "$(ls -td {self.plugins}/synced/main/sample*/skills/rules/notes.md | head -1)"'
+        self.write_transcript(
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "id": "b1", "input": {"command": cmd}}]}},
+            user([{"type": "tool_result", "tool_use_id": "b1", "content": old_text}],
+                 toolUseResult={"stdout": old_text}),
+            BOUNDARY,
+        )
+        new = self.synced_skill(2, "New skill instructions.\n").with_name("notes.md")
+        new_text = "The updated notes should be restored.\n" * 12
+        self.write(new, new_text)
+
+        self.compact()
+        out = self.pre("Bash")
+        self.assertIsNotNone(out)
+        self.assertIn(str(new), out["additionalContext"])
+        self.assertIn(new_text, out["additionalContext"])
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_rendered_dynamic_skill_is_current_until_source_changes(self):
+        old = self.synced_skill(1, "今日: !`date +%F`\n規則は同じです。\n")
+        self.write_transcript(self.skill_call("old"),
+                              self.skill_body(old, "old", "今日: 2026-12-04\n規則は同じです。\n"))
+        self.assertIsNone(self.pre("Bash"))
+
+        new_text = "今日: !`date -u +%F`\n規則は同じです。\n"
+        self.synced_skill(2, new_text)
+        self.assertIn(new_text, self.submit("next")["additionalContext"])
+        self.assertIsNone(self.pre("Bash"))
+
+
 if __name__ == "__main__":
     unittest.main()

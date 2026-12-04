@@ -5,7 +5,7 @@
 この hook の役割は次の3つである。
 
 1. compact の後に、claude.ai のプロジェクト（Claude Projects）のプロジェクト指示の全文と、全文を読んだ plugin の Markdown の今の本文を戻す。compact の仕様によって要約の言い換えだけになる物（プロセスの再開が無くても compact のたびに起きる）を入れ直す。
-2. Claude Projects の会話中に、同期された plugin の Markdown が新しいバージョンになったら、`Skill` ツールで呼んだ skill の `SKILL.md`（`tool_response` に本文が入らない Claude Code の `isMeta: true` 配信を含む）と全文を読んだファイルの新しい本文を差し込む。プロジェクト指示の末尾の `原文: <owner>/<repo>@<SHA>` が変わったら、今のプロジェクト指示の全文を差し込む。同じ本文は繰り返し差し込まない。
+2. Claude Projects の会話中に、同期された plugin の Markdown が新しいバージョンになったら、`Skill` ツールで呼んだ skill の `SKILL.md`（`tool_response` に本文が入らない Claude Code の `isMeta: true` 配信を含む）と全文を読んだファイルの新しい本文を差し込む。プロジェクト指示の末尾の `原文: <owner>/<repo>@<SHA>` が変わったら、今のプロジェクト指示の全文を差し込む。今の本文が会話に入っていれば差し込みは不要になる。分割して差し込んでいる途中なら、残りの差し込みを打ち切る。
 3. プロセスの再開をはさんだ compact の後に Claude Code の不具合で付け直されない skill について、Skill ツールでの呼び直しを求める。
 
 Go のバイナリ `projects-core` のサブコマンド `hook instruction-refresh` として動く（実装は `go/internal/hooks/instructionrefresh/`）。hook は失敗しても会話を止めず、読めない物があれば何もしない。サブエージェントのイベントでは何もしない。
@@ -44,7 +44,7 @@ Claude Code は hook 1つの追加の文脈を UTF-16 の単位で 10,000 文字
 
 - `PostToolUse` の hook が全文を読んだ Markdown を状態ファイルに記録する。全文を読んだと数えるのは、`offset`・`limit` なしの `Read` ツールと、Bash の `cat` などで出力にファイルの全文がそのまま出た読み取りである。出力が切り詰められた物や一部だけの読み取りは数えない。
 - 対象は、実パスが `~/.claude/plugins` の下にある Markdown と、`Skill` ツールの結果の `Base directory for this skill:` の行が示すフォルダの下にある Markdown である。`Read` ツールや Bash の `cat` で全文を読んだ `SKILL.md` もほかの Markdown と同じ条件で記録する（`Skill` ツールでは呼べず、`SKILL.md` を `Read` で読む skill があるため）。`Skill` ツールで呼んだだけの skill の `SKILL.md` は2つ目の問題の対処で戻すため、記録しない。
-- `SessionStart`（`compact`）で、状態ファイルに記録した Markdown に加えて、transcript にある全文の読み取り（`offset`・`limit` なしの `Read` ツールと、Bash の `cat` で全文が出た物）も「戻す対象」にする。状態ファイルが無くなっても戻す対象が欠けないようにするためである。
+- `SessionStart`（`compact`）で、状態ファイルに記録した Markdown に加えて、transcript にある全文の読み取りも戻す対象にする。Bash のコマンド置換でパスを決めた `cat` でも、標準出力に Markdown の全文があれば対象に含める。
 - `PreToolUse` の hook が戻す対象から次の3つを除き、残りのファイルの今の本文を `additionalContext` で差し込む。1回に 9,000 UTF-16 単位まで差し込み、入らない分は次の tool の呼び出しで続ける。差し込みの途中でファイルの内容が変わったときは、今の本文の最初から差し込み直す。
   - 最後の `compact_boundary` の行の後に、`attachment.type` が `file` でそのパスの attachment があり、行がファイル全体を示していて（`startLine` が 1 で `numLines` が `totalLines` と同じ）、中身が今のファイルの本文と同じ物（Claude Code が今の全文を付け直した物）。パスだけの `compact_file_reference` や、一部だけの物、更新前の本文の物は付け直されていない物として扱い、今の本文を差し込む。付け直された本文の sha256 は状態ファイルに残す。
   - compact の後に同じ見方で全文を読み直した物。
@@ -52,6 +52,8 @@ Claude Code は hook 1つの追加の文脈を UTF-16 の単位で 10,000 文字
 - その `PreToolUse` の tool が戻す対象のファイルを `offset`・`limit` なしの `Read` で読むときは、`Read` の結果と差し込みで同じ本文が2回入らないようにそのファイルを差し込まない。`Read` の結果が全文なら `PostToolUse` で戻ったと数え、`Read` が止められたか一部だけのときは次の `PreToolUse` で差し込む。
 - transcript が読めないときは、戻す対象を全部差し込む。
 - どの tool の呼び出しも止めない。hook は `additionalContext` で文脈を足すだけで、`permissionDecision` は返さない（ほかの hook が止める操作と重なって、どの tool も呼べなくなるのを避けるため）。
+
+Claude Projects の会話中に同じ skill を `Skill` ツールで呼び直したときは、その skill の差し込みを見送る。`PostToolUse` に本文が無いときは、続く hook で transcript の本文を確認するまで差し込みを保留する。本文を確認できない場合は8回で保留を終える。`isMeta: true` の本文にインラインコマンドの実行結果が含まれる場合は、展開された箇所を除いて配信元の `SKILL.md` と照合し、元ファイルの SHA-256 を記録する。
 
 ### 測定結果
 

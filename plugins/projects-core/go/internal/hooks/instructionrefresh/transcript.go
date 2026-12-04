@@ -253,20 +253,23 @@ func transcriptSkillBases(event object, named map[string]string) map[string]bool
 }
 
 type observedSkill struct {
+	id   string
 	name string
 	base string
 	path string
 	body string
 }
 
-func (env environment) transcriptSkills(event object) (indexed[observedSkill], []string) {
-	var observed indexed[observedSkill]
+func transcriptSkills(event object, after int) ([]observedSkill, []string, int) {
+	var observed []observedSkill
+	rows := 0
 	bases := make(map[string]bool)
 	calls := make(map[string]string)
 	var recent []string
 	transcriptEntries(event, func(row object) bool {
+		rows++
 		if boundary(row) {
-			observed = indexed[observedSkill]{}
+			observed = nil
 			clear(calls)
 			recent = nil
 			return true
@@ -285,38 +288,38 @@ func (env environment) transcriptSkills(event object) (indexed[observedSkill], [
 				}
 			}
 		case "user":
-			recordDelivery := func(raw any, name string) {
+			recordDelivery := func(raw any, id string) {
 				for _, text := range textBlocks(raw) {
 					line, body, _ := strings.Cut(text, "\n")
 					for _, base := range skillBases(line, cwd) {
 						bases[base] = true
-						resolved := name
-						if resolved == "" {
-							resolved = matchSkillName(base, stringValue(row["sourceToolUseID"]), calls, recent)
+						if rows > after {
+							name := matchSkillName(base, id, calls, recent)
+							path := filepath.Join(base, "SKILL.md")
+							observed = append(observed, observedSkill{id, name, base, path, body})
 						}
-						path := filepath.Join(base, "SKILL.md")
-						observed.set(env.identity(path), observedSkill{resolved, base, path, body})
 					}
 				}
 			}
 			if row["isMeta"] == true {
-				recordDelivery(content, "")
+				recordDelivery(content, stringValue(row["sourceToolUseID"]))
 			}
 			if failed(fields(row["toolUseResult"])) {
 				return true
 			}
 			for _, item := range array(content) {
 				block := fields(item)
-				name, found := calls[stringValue(block["tool_use_id"])]
+				id := stringValue(block["tool_use_id"])
+				_, found := calls[id]
 				if !found || block["type"] != "tool_result" || truth(block["is_error"]) {
 					continue
 				}
-				recordDelivery(block["content"], name)
+				recordDelivery(block["content"], id)
 			}
 		}
 		return true
 	}, `"compact_boundary"`, `"Skill"`, "Base directory for this skill")
-	return observed, sortedKeys(bases)
+	return observed, sortedKeys(bases), rows
 }
 
 type observedRead struct {
@@ -338,6 +341,19 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 	calls := make(map[string]toolCall)
 	manifests := make(manifests)
 	var recent []string
+	recordRead := func(path string, shown any) {
+		id := env.identity(path)
+		if observed != nil {
+			if text, ok := shown.(string); ok {
+				observed.set(id, observedRead{path, digest(text)})
+			}
+			return
+		}
+		if !afterBoundary {
+			path = currentMarkdown(id, path, manifests)
+		}
+		recent = append(recent, path)
+	}
 	compacted := !afterBoundary
 	transcriptEntries(event, func(row object) bool {
 		if (afterBoundary || observed != nil) && boundary(row) {
@@ -378,44 +394,36 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 			if call.cwd == "" {
 				call.cwd = cwd
 			}
-			var path string
-			var shown any
 			if call.name == "Read" {
 				file := fields(result["file"])
 				if _, ok := integer(file["totalLines"]); !ok {
 					continue
 				}
-				path = wholeRead(call.args, result, call.cwd)
-				shown = valueOr(file, "content", block["content"])
-			} else {
-				command := stringValue(call.args["command"])
-				stdout, cat := bashOutput(result, command, call.cwd)
-				if cat == "" && observed != nil && stdout != "" {
-					for _, matched := range recordBash(command, stdout, "", call.cwd, roots, false) {
-						if raw, ok := readText(matched); ok {
-							observed.set(env.identity(matched), observedRead{matched, digest(raw)})
-						}
-					}
-					continue
+				if path := wholeRead(call.args, result, call.cwd); markdownPath(path, roots) {
+					recordRead(path, valueOr(file, "content", block["content"]))
 				}
-				path = cat
-				shown = stdout
-			}
-			if !markdownPath(path, roots) {
 				continue
 			}
-			if observed != nil {
-				if text, ok := shown.(string); ok {
-					if call.name == "Bash" {
-						text = catContent(path, text)
+			command := stringValue(call.args["command"])
+			stdout, cat := bashOutput(result, command, call.cwd)
+			if cat != "" {
+				if markdownPath(cat, roots) {
+					if observed != nil {
+						stdout = catContent(cat, stdout)
 					}
-					observed.set(env.identity(path), observedRead{path, digest(text)})
+					recordRead(cat, stdout)
 				}
-			} else {
-				if !afterBoundary {
-					path = currentMarkdown(env.identity(path), path, manifests)
+				continue
+			}
+			if afterBoundary {
+				continue
+			}
+			for _, matched := range recordBash(command, stdout, "", call.cwd, roots, false) {
+				if observed == nil {
+					recordRead(matched, nil)
+				} else if raw, ok := readText(matched); ok {
+					recordRead(matched, raw)
 				}
-				recent = append(recent, path)
 			}
 		}
 		return true

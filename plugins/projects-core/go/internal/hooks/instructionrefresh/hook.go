@@ -64,7 +64,10 @@ func Run(args []string, input io.Reader, output io.Writer) int {
 		context = env.preToolUse(event)
 	}
 	if env.projects && (hook == "UserPromptSubmit" || hook == "PostToolUse") {
-		context, _ = editState(env.stateFile(), func(s *state) string { return env.liveUpdates(event, s, "") })
+		context, _ = editState(env.stateFile(), func(s *state) string {
+			env.recoverLiveContext(event, s)
+			return env.liveUpdates(event, s, "")
+		})
 	}
 	if context != "" {
 		json.NewEncoder(output).Encode(struct {
@@ -273,7 +276,7 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 	}
 
 	s.Sending, s.MarkdownCursor, s.SourceCursor, s.LiveSkills = nil, nil, nil, nil
-	s.RecoveredSkills = false
+	s.SkillTranscriptRows, s.PendingSkills = nil, nil
 	for _, name := range s.After.keys {
 		s.Before.set(name, s.After.values[name])
 	}
