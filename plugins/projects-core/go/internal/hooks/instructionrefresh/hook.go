@@ -273,6 +273,7 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 	}
 
 	s.Sending, s.MarkdownCursor, s.SourceCursor, s.LiveSkills = nil, nil, nil, nil
+	s.RecoveredSkills = false
 	for _, name := range s.After.keys {
 		s.Before.set(name, s.After.values[name])
 	}

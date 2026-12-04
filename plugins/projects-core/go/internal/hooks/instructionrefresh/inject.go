@@ -314,11 +314,92 @@ func (env environment) projectSource() (string, string) {
 	return "", ""
 }
 
+func (env environment) recoverLiveSkills(event object, s *state) {
+	skills, foundBases := env.transcriptSkills(event)
+	if len(foundBases) > 0 {
+		bases := make(map[string]bool)
+		for _, base := range s.SkillBases {
+			bases[base] = true
+		}
+		for _, base := range foundBases {
+			bases[base] = true
+		}
+		s.SkillBases = sortedKeys(bases)
+	}
+	if len(skills.keys) == 0 {
+		return
+	}
+	var existing indexed[fileEntry]
+	env.track(&existing, s.SkillMD)
+	env.track(&existing, s.LiveSkills)
+	env.track(&existing, s.Files)
+	manifests := make(manifests)
+	for _, id := range skills.keys {
+		skill := skills.values[id]
+		if skill.name != "" {
+			if s.SkillPaths == nil {
+				s.SkillPaths = make(map[string]string)
+			}
+			s.SkillPaths[skill.name] = skill.base
+		}
+		if id.account == "" {
+			continue
+		}
+		currentPath := currentMarkdown(id, skill.path, manifests)
+		currentRaw, hasCurrent := readText(currentPath)
+		currentVersion := ""
+		if hasCurrent {
+			currentVersion = digest(currentRaw)
+		}
+		version := ""
+		if raw, ok := readText(skill.path); ok && skillMatches(skill.body, raw, skill.path) {
+			version = digest(raw)
+		} else if hasCurrent && skillMatches(skill.body, currentRaw, currentPath) {
+			version = currentVersion
+		} else {
+			version = "rendered:" + digest(skill.body)
+		}
+		if prev, tracked := existing.values[id]; tracked {
+			if prev.list == s.LiveSkills && currentVersion != "" && version == currentVersion {
+				s.LiveSkills.set(prev.key, version)
+			}
+			continue
+		}
+		if s.LiveSkills == nil {
+			s.LiveSkills = new(ledger)
+		}
+		s.LiveSkills.set(skill.path, version)
+	}
+}
+
+func resolveSkillReading(env environment, s *state, requested string) string {
+	if requested == "" || s == nil || len(s.SkillPaths) == 0 {
+		return ""
+	}
+	base := s.SkillPaths[requested]
+	if base == "" {
+		for recorded, candidate := range s.SkillPaths {
+			if recorded == requested || recorded == shortName(requested) || requested == shortName(recorded) {
+				if base != "" && base != candidate {
+					return ""
+				}
+				base = candidate
+			}
+		}
+	}
+	if base == "" {
+		return ""
+	}
+	path := filepath.Join(base, "SKILL.md")
+	return realPath(currentMarkdown(env.identity(path), path, make(manifests)), "")
+}
+
 func (env environment) liveUpdates(event object, s *state, reading string) string {
 	if !env.projects {
 		return ""
 	}
-	if !s.RecoveredReads && isFile(stringValue(event["transcript_path"])) {
+	hasTranscript := isFile(stringValue(event["transcript_path"]))
+	if !s.RecoveredReads && hasTranscript {
 		var observed indexed[observedRead]
 		env.transcriptReads(event, map[string]bool{env.syncedRoot: true}, false, &observed)
 		known := make(map[identity]bool)
@@ -332,6 +413,14 @@ func (env environment) liveUpdates(event object, s *state, reading string) strin
 			}
 		}
 		s.RecoveredReads = true
+	}
+	isPostSkill := stringValue(event["hook_event_name"]) == "PostToolUse" && stringValue(event["tool_name"]) == "Skill"
+	if isPostSkill && reading == "" && !failed(fields(event["tool_response"])) {
+		reading = resolveSkillReading(env, s, stringValue(fields(event["tool_input"])["skill"]))
+	}
+	if !s.RecoveredSkills && !isPostSkill && hasTranscript {
+		env.recoverLiveSkills(event, s)
+		s.RecoveredSkills = true
 	}
 
 	source, sourcePath := env.projectSource()
@@ -444,7 +533,11 @@ func (env environment) preToolUse(event object) string {
 		notice  string
 	}
 	result, edited := editState(env.stateFile(), func(s *state) reply {
-		notice := env.checkSkills(event, t, s, reading)
+		activeReading := reading
+		if tool == "Skill" && activeReading == "" {
+			activeReading = resolveSkillReading(env, s, stringValue(args["skill"]))
+		}
+		notice := env.checkSkills(event, t, s, activeReading)
 		if notice.text != "" {
 			if slices.Equal(s.SkillNotice, notice.key) {
 				notice.text = ""
@@ -452,12 +545,12 @@ func (env environment) preToolUse(event object) string {
 				s.SkillNotice = notice.key
 			}
 		}
-		context, changed := env.inject(s, t, reading)
+		context, changed := env.inject(s, t, activeReading)
 		if changed {
 			env.publish(s)
 		}
 		if context == "" {
-			context = env.liveUpdates(event, s, reading)
+			context = env.liveUpdates(event, s, activeReading)
 		}
 		return reply{context, notice.text}
 	})

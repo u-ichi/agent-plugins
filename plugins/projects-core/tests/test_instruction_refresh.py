@@ -990,6 +990,112 @@ class HookTests(unittest.TestCase):
         self.assertIn("REAL INSTRUCTIONS", context)
         self.assertNotIn(fake, context)
 
+    def test_live_update_tracks_metadata_only_skill_response_via_is_meta_transcript(self):
+        self.env["CLAUDE_CODE_PROJECTS_SESSION"] = "1"
+        account = self.plugins / "synced/main"
+        old = self.write(account / "thread-conduct/skills/coordinator-rules/SKILL.md",
+                         "---\nname: coordinator-rules\n---\n# ルール\n旧ルール本文\n")
+        self.write(account / "manifest.json", json.dumps({"plugins": [
+            {"name": "thread-conduct", "version": "1.0", "generation": 1}]}))
+
+        # Turn 1: UserPromptSubmit runs first (setting recovered_reads=True before any Skill call)
+        self.write_transcript(user("最初の質問"))
+        self.assertIsNone(self.submit("最初の質問"))
+
+        # Claude Code 2.1.328+: PostToolUse of Skill only gets metadata without inline content
+        self.assertIsNone(self.post("Skill", {"skill": "coordinator-rules"},
+                                    {"success": True, "commandName": "coordinator-rules"}))
+
+        # Claude Code appends tool_result and isMeta=True user message to transcript
+        call = calls("coordinator-rules")
+        call["message"]["content"][0]["id"] = "sk-coord"
+        rows = [
+            user("最初の質問"),
+            call,
+            user([{"type": "tool_result", "tool_use_id": "sk-coord",
+                   "content": "Launching skill: coordinator-rules"}],
+                 toolUseResult={"success": True, "commandName": "coordinator-rules"}),
+            user(f"Base directory for this skill: {old.parent}\n\n# ルール\n旧ルール本文\n",
+                 isMeta=True),
+        ]
+        self.write_transcript(*rows)
+
+        # Same generation: must not inject duplicate copy
+        self.assertIsNone(self.pre("Bash"))
+
+        # Generation 2 synced to disk
+        new = self.write(account / "thread-conduct~g2/skills/coordinator-rules/SKILL.md",
+                         "---\nname: coordinator-rules\n---\n# ルール\n更新後ルール本文\n")
+        self.write(account / "manifest.json", json.dumps({"plugins": [
+            {"name": "thread-conduct", "version": "2.0", "generation": 2}]}))
+
+        out = self.submit("次の質問")
+        self.assertIsNotNone(out)
+        context = out["additionalContext"]
+        self.assertIn(str(new), context)
+        self.assertIn("更新後ルール本文", context)
+        self.assertIsNone(self.pre("Bash"))
+        self.assertIsNone(self.submit("さらに次の質問"))
+
+    def test_live_update_skips_injection_when_skill_recalled_on_new_generation(self):
+        self.env["CLAUDE_CODE_PROJECTS_SESSION"] = "1"
+        account = self.plugins / "synced/main"
+        old = self.write(account / "thread-conduct/skills/coordinator-rules/SKILL.md",
+                         "---\nname: coordinator-rules\n---\n# ルール\n第1世代\n")
+        self.write(account / "manifest.json", json.dumps({"plugins": [
+            {"name": "thread-conduct", "version": "1.0", "generation": 1}]}))
+        call1 = calls("coordinator-rules")
+        call1["message"]["content"][0]["id"] = "sk1"
+        rows = [
+            call1,
+            user(f"Base directory for this skill: {old.parent}\n\n# ルール\n第1世代\n", isMeta=True),
+        ]
+        self.write_transcript(*rows)
+        self.assertIsNone(self.pre("Bash"))
+
+        # Generation 2 arrives, and Claude calls Skill("coordinator-rules") directly
+        new = self.write(account / "thread-conduct~g2/skills/coordinator-rules/SKILL.md",
+                         "---\nname: coordinator-rules\n---\n# ルール\n第2世代\n")
+        self.write(account / "manifest.json", json.dumps({"plugins": [
+            {"name": "thread-conduct", "version": "2.0", "generation": 2}]}))
+
+        # PreToolUse of Skill("coordinator-rules") must defer rather than double-injecting
+        self.assertIsNone(self.pre("Skill", tool_input={"skill": "coordinator-rules"}))
+        self.assertIsNone(self.post("Skill", {"skill": "coordinator-rules"},
+                                    {"success": True, "commandName": "coordinator-rules"}))
+        call2 = calls("coordinator-rules")
+        call2["message"]["content"][0]["id"] = "sk2"
+        rows.extend([
+            call2,
+            user(f"Base directory for this skill: {new.parent}\n\n# ルール\n第2世代\n", isMeta=True),
+        ])
+        self.write_transcript(*rows)
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_live_update_recovers_bash_subshell_read_from_transcript(self):
+        self.env["CLAUDE_CODE_PROJECTS_SESSION"] = "1"
+        account = self.plugins / "synced/main"
+        old_text = ("手順の行を確認する Markdown 本文です。\n" * 12)
+        old = self.write(account / "pstack/skills/poteto-mode/SKILL.md", old_text)
+        self.write(account / "manifest.json", json.dumps({"plugins": [
+            {"name": "pstack", "version": "1.0", "generation": 1}]}))
+        cmd = f'cat "$(ls -td {account}/pstack*/skills/poteto-mode/SKILL.md | head -1)"'
+        self.write_transcript(
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "id": "b1", "input": {"command": cmd}}]}},
+            user([{"type": "tool_result", "tool_use_id": "b1", "content": old_text}],
+                 toolUseResult={"stdout": old_text}),
+        )
+        new_text = ("更新された手順の行を確認する Markdown 本文です。\n" * 12)
+        new = self.write(account / "pstack~g2/skills/poteto-mode/SKILL.md", new_text)
+        self.write(account / "manifest.json", json.dumps({"plugins": [
+            {"name": "pstack", "version": "2.0", "generation": 2}]}))
+        out = self.pre("Bash")
+        self.assertIsNotNone(out)
+        self.assertIn(str(new), out["additionalContext"])
+        self.assertIn("更新された手順の行", out["additionalContext"])
+        self.assertIsNone(self.pre("Bash"))
+
 
 if __name__ == "__main__":
     unittest.main()

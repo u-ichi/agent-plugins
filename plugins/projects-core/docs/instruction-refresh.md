@@ -5,7 +5,7 @@
 この hook の役割は次の3つである。
 
 1. compact の後に、claude.ai のプロジェクト（Claude Projects）のプロジェクト指示の全文と、全文を読んだ plugin の Markdown の今の本文を戻す。compact の仕様によって要約の言い換えだけになる物（プロセスの再開が無くても compact のたびに起きる）を入れ直す。
-2. Claude Projects の会話中に、同期された plugin の Markdown が新しいバージョンになったら、全文を読んだファイルの新しい本文を差し込む。プロジェクト指示の末尾の `原文: <owner>/<repo>@<SHA>` が変わったら、今のプロジェクト指示の全文を差し込む。同じ本文は繰り返し差し込まない。
+2. Claude Projects の会話中に、同期された plugin の Markdown が新しいバージョンになったら、`Skill` ツールで呼んだ skill の `SKILL.md`（`tool_response` に本文が入らない Claude Code の `isMeta: true` 配信を含む）と全文を読んだファイルの新しい本文を差し込む。プロジェクト指示の末尾の `原文: <owner>/<repo>@<SHA>` が変わったら、今のプロジェクト指示の全文を差し込む。同じ本文は繰り返し差し込まない。
 3. プロセスの再開をはさんだ compact の後に Claude Code の不具合で付け直されない skill について、Skill ツールでの呼び直しを求める。
 
 Go のバイナリ `projects-core` のサブコマンド `hook instruction-refresh` として動く（実装は `go/internal/hooks/instructionrefresh/`）。hook は失敗しても会話を止めず、読めない物があれば何もしない。サブエージェントのイベントでは何もしない。

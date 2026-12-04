@@ -180,9 +180,10 @@ type state struct {
 	Sending        *progress         `json:"sending,omitempty"`
 	SourceCursor   *progress         `json:"source_cursor,omitempty"`
 	MarkdownCursor *progress         `json:"markdown_cursor,omitempty"`
-	SourceRevision *string           `json:"source_revision,omitempty"`
-	RecoveredReads bool              `json:"recovered_reads,omitempty"`
-	Compact        *compactRecord    `json:"compact,omitempty"`
+	SourceRevision  *string           `json:"source_revision,omitempty"`
+	RecoveredReads  bool              `json:"recovered_reads,omitempty"`
+	RecoveredSkills bool              `json:"recovered_skills,omitempty"`
+	Compact         *compactRecord    `json:"compact,omitempty"`
 }
 
 func statePath(event object) string {

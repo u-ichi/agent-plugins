@@ -184,8 +184,22 @@ func skillBases(content any, cwd string) []string {
 	return paths
 }
 
+func matchSkillName(base string, sourceID string, calls map[string]string, recent []string) string {
+	if name := calls[sourceID]; name != "" {
+		return name
+	}
+	folder := filepath.Base(base)
+	for i := len(recent) - 1; i >= 0; i-- {
+		if shortName(recent[i]) == folder {
+			return recent[i]
+		}
+	}
+	return folder
+}
+
 func transcriptSkillBases(event object, named map[string]string) map[string]bool {
 	calls := make(map[string]string)
+	var recent []string
 	bases := make(map[string]bool)
 	transcriptEntries(event, func(row object) bool {
 		content := fields(row["message"])["content"]
@@ -194,11 +208,27 @@ func transcriptSkillBases(event object, named map[string]string) map[string]bool
 		case "assistant":
 			for _, call := range toolUses(row) {
 				if id := stringValue(call["id"]); call["name"] == "Skill" && id != "" {
-					calls[id] = stringValue(fields(call["input"])["skill"])
+					name := stringValue(fields(call["input"])["skill"])
+					calls[id] = name
+					if name != "" {
+						recent = append(recent, name)
+					}
 				}
 			}
 		case "user":
 			if row["isMeta"] == true {
+				sourceID := stringValue(row["sourceToolUseID"])
+				for _, text := range textBlocks(content) {
+					line, _, _ := strings.Cut(text, "\n")
+					for _, base := range skillBases(line, cwd) {
+						if named != nil {
+							if name := matchSkillName(base, sourceID, calls, recent); name != "" {
+								named[name] = base
+							}
+						}
+						bases[base] = true
+					}
+				}
 				for _, base := range skillBases(content, cwd) {
 					bases[base] = true
 				}
@@ -220,6 +250,73 @@ func transcriptSkillBases(event object, named map[string]string) map[string]bool
 		return true
 	}, `"Skill"`, "Base directory for this skill")
 	return bases
+}
+
+type observedSkill struct {
+	name string
+	base string
+	path string
+	body string
+}
+
+func (env environment) transcriptSkills(event object) (indexed[observedSkill], []string) {
+	var observed indexed[observedSkill]
+	bases := make(map[string]bool)
+	calls := make(map[string]string)
+	var recent []string
+	transcriptEntries(event, func(row object) bool {
+		if boundary(row) {
+			observed = indexed[observedSkill]{}
+			clear(calls)
+			recent = nil
+			return true
+		}
+		content := fields(row["message"])["content"]
+		cwd := rowCWD(row, event)
+		switch row["type"] {
+		case "assistant":
+			for _, call := range toolUses(row) {
+				if id := stringValue(call["id"]); call["name"] == "Skill" && id != "" {
+					name := stringValue(fields(call["input"])["skill"])
+					calls[id] = name
+					if name != "" {
+						recent = append(recent, name)
+					}
+				}
+			}
+		case "user":
+			recordDelivery := func(raw any, name string) {
+				for _, text := range textBlocks(raw) {
+					line, body, _ := strings.Cut(text, "\n")
+					for _, base := range skillBases(line, cwd) {
+						bases[base] = true
+						resolved := name
+						if resolved == "" {
+							resolved = matchSkillName(base, stringValue(row["sourceToolUseID"]), calls, recent)
+						}
+						path := filepath.Join(base, "SKILL.md")
+						observed.set(env.identity(path), observedSkill{resolved, base, path, body})
+					}
+				}
+			}
+			if row["isMeta"] == true {
+				recordDelivery(content, "")
+			}
+			if failed(fields(row["toolUseResult"])) {
+				return true
+			}
+			for _, item := range array(content) {
+				block := fields(item)
+				name, found := calls[stringValue(block["tool_use_id"])]
+				if !found || block["type"] != "tool_result" || truth(block["is_error"]) {
+					continue
+				}
+				recordDelivery(block["content"], name)
+			}
+		}
+		return true
+	}, `"compact_boundary"`, `"Skill"`, "Base directory for this skill")
+	return observed, sortedKeys(bases)
 }
 
 type observedRead struct {
@@ -291,8 +388,18 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 				path = wholeRead(call.args, result, call.cwd)
 				shown = valueOr(file, "content", block["content"])
 			} else {
-				_, path = bashOutput(result, stringValue(call.args["command"]), call.cwd)
-				shown = result["stdout"]
+				command := stringValue(call.args["command"])
+				stdout, cat := bashOutput(result, command, call.cwd)
+				if cat == "" && observed != nil && stdout != "" {
+					for _, matched := range recordBash(command, stdout, "", call.cwd, roots, false) {
+						if raw, ok := readText(matched); ok {
+							observed.set(env.identity(matched), observedRead{matched, digest(raw)})
+						}
+					}
+					continue
+				}
+				path = cat
+				shown = stdout
 			}
 			if !markdownPath(path, roots) {
 				continue

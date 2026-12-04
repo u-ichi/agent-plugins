@@ -289,6 +289,7 @@ func (env environment) recordSkill(event, args object, response any) {
 		for _, base := range s.SkillBases {
 			bases[base] = true
 		}
+		delivered := false
 		for _, text := range textBlocks(content) {
 			line, body, _ := strings.Cut(text, "\n")
 			for _, base := range skillBases(line, stringValue(event["cwd"])) {
@@ -298,7 +299,11 @@ func (env environment) recordSkill(event, args object, response any) {
 				}
 				s.SkillPaths[name] = base
 				env.markDelivered(s, filepath.Join(base, "SKILL.md"), nil, &body)
+				delivered = true
 			}
+		}
+		if !delivered {
+			s.RecoveredSkills = false
 		}
 		s.SkillBases = sortedKeys(bases)
 		return struct{}{}
