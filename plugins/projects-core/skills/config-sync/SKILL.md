@@ -58,8 +58,8 @@ usage: projects-core {init --repo <owner>/<name> --project <directory> [--curren
 
 コーディネーターが行う。
 
-1. `projects-core init --remove` を実行する。設定リポジトリとの対応が消え、以後の `reflect` は `反映 未設定` になる。`previous.md` があれば `前の版: <path>`、`before-init.md` があれば空でも `切り替え前: <path>` を出力する（どちらのファイルも消さない）。
-2. 戻したい版のファイル（直前の版に戻すなら `前の版:` のパス、`projects-core` に切り替える前の指示に戻すなら `切り替え前:` のパス）を `Read` し、その全文を `instructions` に入れて `update_project_settings` を呼ぶ。`切り替え前:` のファイルが空なら、`instructions` を空文字にして `update_project_settings` を呼ぶ（切り替える前の指示が空だったため）。
+1. `projects-core init --remove` を実行する。設定リポジトリとの対応が消え、以後の `reflect` は `反映 未設定` になる。`previous.md` があれば `直前の指示: <path>`、`before-init.md` があれば空でも `切り替え前: <path>` を出力する（どちらのファイルも消さない）。
+2. 戻したい指示のファイル（直前の指示に戻すなら `直前の指示:` のパス、`projects-core` に切り替える前の指示に戻すなら `切り替え前:` のパス）を `Read` し、その全文を `instructions` に入れて `update_project_settings` を呼ぶ。`切り替え前:` のファイルが空なら、`instructions` を空文字にして `update_project_settings` を呼ぶ（切り替える前の指示が空だったため）。
 3. 毎時の定期実行（Scheduled task）を止める。
 
 - `previous.md` は置き換えのたびに直前の全文で上書きされる。`projects-core` に切り替える直前の指示は `before-init.md` にだけ残る。

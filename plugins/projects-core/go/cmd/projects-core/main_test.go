@@ -205,7 +205,7 @@ func TestUnconfiguredAndInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PROJECTS_CORE_DIR", relative)
-	equal(t, f.cli(0, "", "init", "--remove"), "前の版: "+previous+"\n切り替え前: "+f.state+"/before-init.md\n")
+	equal(t, f.cli(0, "", "init", "--remove"), "直前の指示: "+previous+"\n切り替え前: "+f.state+"/before-init.md\n")
 	absent(t, f.state+"/repo")
 	absent(t, f.state+"/project-dir")
 	equal(t, read(t, previous), "前の指示\n")
@@ -213,7 +213,7 @@ func TestUnconfiguredAndInit(t *testing.T) {
 	f.init(leaf)
 	beforeInit := f.state + "/before-init.md"
 	put(t, beforeInit, "切り替え前の指示\n")
-	equal(t, f.cli(0, "", "init", "--remove"), "前の版: "+previous+"\n切り替え前: "+beforeInit+"\n")
+	equal(t, f.cli(0, "", "init", "--remove"), "直前の指示: "+previous+"\n切り替え前: "+beforeInit+"\n")
 	equal(t, read(t, beforeInit), "切り替え前の指示\n")
 }
 

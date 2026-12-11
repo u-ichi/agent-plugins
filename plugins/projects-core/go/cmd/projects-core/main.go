@@ -154,7 +154,7 @@ func run(args []string) (int, error) {
 				return 1, err
 			}
 			if err == nil && info.Mode().IsRegular() {
-				fmt.Printf("前の版: %s\n", previous)
+				fmt.Printf("直前の指示: %s\n", previous)
 			}
 			beforeInit := filepath.Join(dir, "before-init.md")
 			info, err = os.Stat(beforeInit)
