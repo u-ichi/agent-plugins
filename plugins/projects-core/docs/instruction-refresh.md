@@ -30,7 +30,7 @@ Claude Code の compact では PreCompact、要約の作成、SessionStart（`so
 
 `SessionStart`（`source` が `compact`）の hook は次の順にプロジェクト指示を取り出し、前置きを付けて `additionalContext` で出力する。いずれも取れなければ何もしない。
 
-1. 状態ファイルと同じフォルダの `<session_id>.sources.json` に `{"instructions": {"path": "<絶対パス>"}}` があれば、そのパスが指すファイルの今の全文を使う。このファイルはこの hook ではなくほかの hook が書く（会話の途中でプロジェクト指示を新しい版に差し替える hook が、元のファイルを知らせるため）。読めないか空のときは次へ進む。
+1. 状態ファイルと同じフォルダの `<session_id>.sources.json` に `{"instructions": {"path": "<絶対パス>"}}` があれば、そのパスが指すファイルの今の全文を使う。このファイルはこの hook ではなくほかの hook が書く（会話の途中でプロジェクト指示を新しい本文に差し替える hook が、元のファイルを知らせるため）。読めないか空のときは次へ進む。
 2. transcript の最初の `user` の行にあるプロジェクト指示のブロックの中身を使う。
 3. transcript から取れないときは、`UserPromptSubmit` の hook が状態ファイルに保存した内容を使う。transcript のファイルが無い環境のために、`UserPromptSubmit` の hook は `prompt` に同じ形のブロックがあれば中身を状態ファイルに保存する（新しい物で上書きする）。
 
@@ -184,7 +184,7 @@ Claude Code の更新後にこの不具合が残っているかは、会話の�
 }
 ```
 
-`pending` と `delivered` のパスは plugin の世代のフォルダ（`~gN`）を今の世代に読み替えた物である。`PreToolUse` で決まった物があるたびに書き直す。ほかの hook はこの記録を読んで、同じ本文を二重に入れないようにできる。状態ファイルはこの hook 以外は書かない。古い版の状態ファイル（`files` の値が `true`）は「見たが、戻ったかは分からない」として読む。
+`pending` と `delivered` のパスは plugin の世代のフォルダ（`~gN`）を今の世代に読み替えた物である。`PreToolUse` で決まった物があるたびに書き直す。ほかの hook はこの記録を読んで、同じ本文を二重に入れないようにできる。状態ファイルはこの hook 以外は書かない。古い形式の状態ファイル（`files` の値が `true`）は「見たが、戻ったかは分からない」として読む。
 
 `hooks/hooks.json` に登録する hook は `SessionStart`（matcher `compact`、hook 2つ）、`UserPromptSubmit`、`PreToolUse`（`*`）、`PostToolUse`（`*`）である。
 
