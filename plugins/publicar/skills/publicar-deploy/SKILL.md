@@ -1,7 +1,7 @@
 ---
 name: publicar-deploy
 description: |
-  HTML/ZIPをpublicarにデプロイして共有URLを取得する。Deploy HTML/ZIP files to publicar and get shareable URLs. Triggers: publicarにデプロイ, publicar deploy, HTMLを共有, 共有URLを発行, publicarで配信, publicar にアップロード, deploy to publicar, share HTML via publicar, upload ZIP to publicar。使用しない場面: publicarのサーバー側開発、Workers設定変更。Do not use for: developing publicar itself, modifying Workers config. MCP コネクタで公開・更新するときは `publicar-mcp` を使う。
+  HTML/ZIPをpublicarにデプロイして共有URLを取得する。Deploy HTML/ZIP files to publicar and get shareable URLs. Triggers: publicarにデプロイ, publicar deploy, HTMLを共有, 共有URLを発行, publicarで配信, publicar にアップロード, deploy to publicar, share HTML via publicar, upload ZIP to publicar。使用しない場面: publicarのサーバー側開発、Workers設定変更。Do not use for: developing publicar itself, modifying Workers config. MCP コネクタで公開・更新するときはこの skill を使わず、コネクタのツールの説明に従う。
 argument-hint: "[HTMLファイルパスまたはZIPパス] [--project-id ID] [--profile NAME]"
 ---
 

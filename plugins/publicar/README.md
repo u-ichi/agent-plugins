@@ -1,21 +1,21 @@
 # publicar
 
-セルフホストの HTML・ZIP 共有サービス [publicar](https://github.com/u-ichi/publicar) に対し、MCP コネクタまたは API キーで HTML・ZIP を公開・更新し、公開 URL のコメント返信と HTML 修正を進めるための plugin。
+この plugin は API キーと `publicar-client` で HTML・ZIP を [publicar](https://github.com/u-ichi/publicar) にデプロイするための手順を提供する。公開 URL のコメント対応とローカル HTML の修正を進める skill と、意図しない skill の連鎖起動を抑止する hook を含む。
 
-対話での公開・コメント修正後の再公開、自動発火を抑止する hook、GitHub Actions から既存プロジェクトの文書を自動更新する CI 送信は、いずれも Go 製コマンド `publicar-client`（`go/cmd/publicar-client`）で行う。
+GitHub Actions から既存プロジェクトの文書を自動更新するときは `publicar-client ci-upload` を使う。
 
 ## skill
 
 | skill | 役割と使う場面 |
 | --- | --- |
-| `publicar-mcp` | publicar の MCP コネクタのツール（`publish_file` など）で HTML などのテキストファイルを公開・更新するとき、公開済みの資料を直すとき、複数のエージェントが同じ資料を直すとき、コメントに答えるときに使う。版（`baseVersion`）の指定と `deployment_conflict` 時の出し直し、zip 1つでの複数ファイル公開、`create_upload_url` と `curl` での送信を扱う |
 | `publicar-deploy` | API キーと `publicar-client` で HTML・ZIP を publicar にデプロイして共有 URL を取得するときに使う。`renderer-manifest.json` がある directory バンドルの公開用 HTML 生成も扱う |
 | `publicar-comment-loop` | 公開 URL のコメント thread を取得し、返信案・HTML 修正案の作成、承認後の返信投稿、ローカル HTML の編集、再デプロイを進めるときに使う。dialog mode と revise mode がある（詳細は `docs/ai-comment-loop.md`） |
+
+publicar の MCP コネクタはサーバーが使い方を返すため、この plugin や skill は不要。
 
 ## 必要なもの
 
 - セルフホストの publicar サーバー（[u-ichi/publicar](https://github.com/u-ichi/publicar)）
-- `publicar-mcp`: publicar サーバーの MCP コネクタ
 - `publicar-deploy`: API キー（`pub_...`）と `tools/publicar-client`（POSIX sh）
 - `publicar-client ci-upload`（GitHub Actions からの自動更新）: Go 1.24 以上（標準ライブラリのみで動作し、plugin のインストールは不要）
 - hook（`publicar-client hook skill-chain-guard`）: `tools/publicar-client`（POSIX sh）
@@ -88,7 +88,6 @@ plugins/publicar/
 ├── tools/
 │   └── publicar-client          # バイナリ取得・ビルドを行う起動スクリプト（POSIX sh）
 ├── skills/
-│   ├── publicar-mcp/            # MCP コネクタ経由の公開・更新・コメント応答 skill
 │   ├── publicar-deploy/         # デプロイ手順と CI 送信手順を含む skill
 │   └── publicar-comment-loop/   # コメント取得・返信・HTML 修正ループ skill
 ├── hooks/
