@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 type state struct{ dir, repo, project string }
@@ -121,12 +122,13 @@ func (s state) reflect() (string, error) {
 	now := time.Now().UTC()
 	status := "反映 " + sha + "（依頼した）"
 	var message string
-	if len(next) > 16000 {
+	n := len(utf16.Encode([]rune(next)))
+	if n > 16000 {
 		status = "反映 " + sha + " 上限超え"
 		if rec.SHA == sha && rec.Limit {
 			return status, nil
 		}
-		message = strings.NewReplacer("{sha}", sha, "{bytes}", strconv.Itoa(len(next))).Replace(limitNote)
+		message = strings.NewReplacer("{sha}", sha, "{characters}", strconv.Itoa(n)).Replace(limitNote)
 		rec = requestRecord{SHA: sha, At: now, Limit: true}
 	} else {
 		retry := rec.SHA == sha && !rec.Limit

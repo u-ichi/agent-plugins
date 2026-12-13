@@ -38,7 +38,7 @@
     <text x="379" y="218" text-anchor="middle" fill="#4a5a70" font-size="14">
       <tspan x="379" dy="0">指示の反映</tspan>
       <tspan x="379" dy="20">（projects-core reflect）</tspan>
-      <tspan x="379" dy="28">16,000 バイト確認</tspan>
+      <tspan x="379" dy="28">16,000 文字確認</tspan>
       <tspan x="379" dy="20">（instruction-size）</tspan>
     </text>
   </g>

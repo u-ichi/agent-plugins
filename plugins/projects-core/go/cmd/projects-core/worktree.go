@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"unicode/utf16"
 )
 
 func readFile(path string) (string, error) {
@@ -55,13 +56,13 @@ func worktree(repo string) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		n := len(next)
+		n := len(utf16.Encode([]rune(next)))
 		mark := "OK"
 		if n > 16000 {
 			mark = "上限超え"
 			status = 1
 		}
-		fmt.Printf("%s: %d / 16000 バイト（残り %d） %s\n", p, n, 16000-n, mark)
+		fmt.Printf("%s: %d / 16000 文字（残り %d） %s\n", p, n, 16000-n, mark)
 	}
 	return status, nil
 }

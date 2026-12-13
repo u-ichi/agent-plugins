@@ -341,11 +341,20 @@ func TestRequests(t *testing.T) {
 	f.cli(0, "", "reflect")
 	age(6)
 	equal(t, f.cli(0, "", "reflect"), "失敗: "+sha+" の置き換えを確認できない（applied-sha は なし）\n")
-	put(t, f.seed+"/AGENTS.md", strings.Repeat("文", 5400))
-	sha = f.commit("oversize")
+
+	rest := strings.TrimPrefix(read(t, f.state+"/next.md"), "全体\n")
+	body := strings.Repeat("文", 16000-len([]rune(rest))-2) + "𠮷"
+	put(t, f.seed+"/AGENTS.md", body)
+	sha = f.commit("at limit")
 	out := f.cli(0, "", "reflect")
-	n := len(read(t, f.state+"/next.md"))
-	equal(t, out, fmt.Sprintf("反映 %s 上限超え\nmain %s の指示が UTF-8 で 16,000 バイトの上限を超えた（%d バイト）ので反映していません。設定リポジトリで指示を削るか書き直して上限に収める PR を出してください。\n", sha, sha, n))
+	if !strings.HasPrefix(out, "反映 "+sha+"（依頼した）\n") || !strings.Contains(out, "update_project_settings") {
+		t.Fatal(out)
+	}
+
+	put(t, f.seed+"/AGENTS.md", body+"文")
+	sha = f.commit("oversize")
+	out = f.cli(0, "", "reflect")
+	equal(t, out, fmt.Sprintf("反映 %s 上限超え\nmain %s の指示が 16,000 文字の上限を超えた（16001 文字）ので反映していません。設定リポジトリで指示を削るか書き直して上限に収める PR を出してください。\n", sha, sha))
 	equal(t, f.cli(0, "", "reflect"), "反映 "+sha+" 上限超え\n")
 }
 
@@ -397,9 +406,16 @@ func TestWorktree(t *testing.T) {
 	if strings.Count(size, "\n") != 2 || strings.Contains(size, "projects/g:") {
 		t.Fatal(size)
 	}
-	put(t, f.clone+"/"+leaf+"/AGENTS.md", strings.Repeat("x", 16000))
-	if !strings.Contains(f.cli(1, "", "instruction-size"), "上限超え") {
-		t.Fatal("size limit")
+	path := f.clone + "/projects/p/AGENTS.md"
+	rest := "全体\n\n\n原文: " + repoName + "@0000000（AGENTS.md + projects/p/AGENTS.md）"
+	body := strings.Repeat("文", 16000-len([]rune(rest))-2) + "𠮷"
+	put(t, path, body)
+	if size := f.cli(0, "", "instruction-size"); !strings.Contains(size, "projects/p: 16000 / 16000 文字（残り 0） OK\n") {
+		t.Fatal(size)
+	}
+	put(t, path, body+"文")
+	if size := f.cli(1, "", "instruction-size"); !strings.Contains(size, "projects/p: 16001 / 16000 文字（残り -1） 上限超え\n") {
+		t.Fatal(size)
 	}
 	absent(t, f.state)
 }
@@ -445,7 +461,8 @@ func TestEmptyInstructions(t *testing.T) {
 
 		put(t, f.clone+"/"+path, tc.content)
 		size := f.cli(0, "", "instruction-size", "--repo", repoName)
-		line := fmt.Sprintf("projects/p: %d / 16000 バイト（残り %d） OK\n", len(want), 16000-len(want))
+		n := len([]rune(want))
+		line := fmt.Sprintf("projects/p: %d / 16000 文字（残り %d） OK\n", n, 16000-n)
 		if !strings.Contains(size, line) {
 			t.Fatalf("got %q; want line %q", size, line)
 		}
