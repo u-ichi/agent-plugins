@@ -1,0 +1,44 @@
+name: projects-core2 test
+
+on:
+  pull_request:
+    paths:
+      - plugins/projects-core2/**
+      - .github/workflows/projects-core2-test.yml
+  push:
+    branches: ['**']
+    paths:
+      - plugins/projects-core2/**
+      - .github/workflows/projects-core2-test.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.24.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Go vet and test
+        run: |
+          go -C plugins/projects-core2/go vet ./...
+          go -C plugins/projects-core2/go test -v ./...
+      - name: Hook and Pi extension integration tests
+        run: python3 -m unittest discover -s plugins/projects-core2/tests -v
+      - name: Check template compatibility
+        run: |
+          go -C plugins/projects-core2/go build -o "$RUNNER_TEMP/projects-core2" ./cmd/projects-core2
+          git clone --depth 1 https://github.com/u-ichi/projects-core-config-template.git "$RUNNER_TEMP/template"
+          cd "$RUNNER_TEMP/template"
+          "$RUNNER_TEMP/projects-core2" instruction-size
+          "$RUNNER_TEMP/projects-core2" instruction-size --target all

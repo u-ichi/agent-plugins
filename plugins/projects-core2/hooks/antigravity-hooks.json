@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "PreInvocation": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PROJECTS_CORE2_ROOT}/tools/projects-core2\" hook instruction-refresh"
+          }
+        ]
+      }
+    ]
+  }
+}
