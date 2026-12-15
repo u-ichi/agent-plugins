@@ -600,7 +600,7 @@ func (svc *Service) bindBotAndActiveThreadsUnlocked(rec *store.ProjectRecord) er
 			if _, err := binding.Save(svc.Store.Root, botDir, rec.InstructionsPath, rec.SkillsRoot, rec.Name); err != nil {
 				return fmt.Errorf("bind bot directory %s: %w", botDir, err)
 			}
-			if err := syncBotSoulContext(botDir, rec); err != nil {
+			if err := syncBotSoulContext(botDir, rec); err != nil && !isPermissionDenied(err) {
 				return fmt.Errorf("sync bot SOUL.md %s: %w", botDir, err)
 			}
 		}
@@ -632,6 +632,17 @@ const (
 	botSoulContextBegin = "<!-- >>> orca-projects: project-context >>> -->"
 	botSoulContextEnd   = "<!-- <<< orca-projects: project-context <<< -->"
 )
+
+func isPermissionDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, fs.ErrPermission) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "operation not permitted") || strings.Contains(msg, "permission denied")
+}
 
 func syncBotSoulContext(botDir string, rec *store.ProjectRecord) error {
 	soulPath := filepath.Join(botDir, "SOUL.md")

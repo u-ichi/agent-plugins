@@ -28,11 +28,8 @@ cache_base() {
     return
   fi
   primary="$HOME/.cache/projects-core2"
-  if [ -d "$primary" ] && [ -w "$primary" ]; then
-    printf '%s\n' "$primary"
-    return
-  fi
-  if mkdir -p "$primary" 2>/dev/null; then
+  probe="$primary/.probe.$$"
+  if mkdir -p "$probe" 2>/dev/null && rmdir "$probe" 2>/dev/null; then
     printf '%s\n' "$primary"
     return
   fi

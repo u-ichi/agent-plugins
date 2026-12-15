@@ -10,12 +10,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/u-ichi/orca-projects/internal/mcpserver"
 	"github.com/u-ichi/orca-projects/internal/orcacli"
 	"github.com/u-ichi/orca-projects/internal/service"
 	"github.com/u-ichi/orca-projects/internal/store"
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "version", "--version", "-v":
+			fmt.Println(mcpserver.ServerVersion)
+			return
+		}
+	}
 	var (
 		interval  time.Duration
 		threshold time.Duration
