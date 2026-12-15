@@ -159,6 +159,7 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 			registerBotTools, asJSON                                 bool
 		)
 		fs.StringVar(&name, "project", "", "")
+		fs.StringVar(&name, "name", "", "")
 		fs.StringVar(&title, "title", "", "")
 		fs.StringVar(&configRepo, "config-repo", "", "")
 		fs.StringVar(&configProjectDir, "config-project-dir", "", "")
@@ -359,22 +360,24 @@ func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error
 
 	case "message":
 		var project, thread, subject, msg, mailType string
-		var asJSON bool
+		var toCoord, asJSON bool
 		fs.StringVar(&project, "project", "", "")
 		fs.StringVar(&thread, "thread", "", "")
 		fs.StringVar(&subject, "subject", "", "")
 		fs.StringVar(&msg, "message", "", "")
 		fs.StringVar(&mailType, "type", "handoff", "")
+		fs.BoolVar(&toCoord, "to-coordinator", false, "")
 		fs.BoolVar(&asJSON, "json", false, "")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2, err
 		}
 		mailRes, th, err := svc.ThreadMessage(ctx, service.MessageThreadParams{
-			Project: project,
-			Thread:  thread,
-			Subject: subject,
-			Message: msg,
-			Type:    mailType,
+			Project:       project,
+			Thread:        thread,
+			Subject:       subject,
+			Message:       msg,
+			Type:          mailType,
+			ToCoordinator: toCoord,
 		})
 		if err != nil {
 			return 1, err

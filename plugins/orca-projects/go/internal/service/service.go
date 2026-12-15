@@ -138,11 +138,12 @@ type ReadThreadResponse struct {
 }
 
 type MessageThreadParams struct {
-	Project string
-	Thread  string
-	Subject string
-	Message string
-	Type    string
+	Project       string
+	Thread        string
+	Subject       string
+	Message       string
+	Type          string
+	ToCoordinator bool
 }
 
 type RenameThreadParams struct {
@@ -1030,45 +1031,67 @@ func (svc *Service) ThreadMessage(ctx context.Context, p MessageThreadParams) (*
 	}); err != nil {
 		return nil, nil, err
 	}
-	if rec.State == "closed" {
+	if rec.State == "closed" && !p.ToCoordinator {
 		return nil, nil, fmt.Errorf("thread %s is closed", rec.URI)
 	}
-	to, err := resolveThreadMailTarget(rec)
-	if err != nil {
-		return nil, nil, err
+	var to string
+	if p.ToCoordinator {
+		projRec, pErr := svc.Store.GetProject(proj)
+		if pErr != nil {
+			return nil, nil, pErr
+		}
+		if strings.TrimSpace(projRec.BotName) == "" {
+			return nil, nil, fmt.Errorf("project %q has no coordinator bot_name configured", proj)
+		}
+		to = "bot:" + strings.TrimSpace(projRec.BotName)
+	} else {
+		to, err = resolveThreadMailTarget(rec)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	subject := strings.TrimSpace(p.Subject)
 	if subject == "" {
-		subject = rec.DisplayTitle
+		if p.ToCoordinator {
+			subject = fmt.Sprintf("[%s] スレッド連絡: %s", proj, rec.DisplayTitle)
+		} else {
+			subject = rec.DisplayTitle
+		}
 	}
 	mailType := strings.TrimSpace(p.Type)
 	if mailType == "" {
 		mailType = "handoff"
 	}
+	body := p.Message
+	if p.ToCoordinator && !strings.Contains(body, rec.URI) {
+		body = fmt.Sprintf("送信元スレッド: %s (%s)\n\n%s", rec.DisplayTitle, rec.URI, body)
+	}
 	res, err := svc.Orca.SendMail(ctx, orcacli.MailOptions{
 		To:      to,
 		Subject: subject,
-		Body:    p.Message,
+		Body:    body,
 		Type:    mailType,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	now := svc.nowRFC3339()
-	_ = svc.Store.WithLock(func() error {
-		latest, gErr := svc.Store.GetThreadUnlocked(proj, id)
-		if gErr != nil {
-			return gErr
-		}
-		latest.State = "working"
-		latest.TurnStartedAt = now
-		latest.UpdatedAt = now
-		if sErr := svc.Store.SaveThreadUnlocked(latest); sErr != nil {
-			return sErr
-		}
-		rec = latest
-		return nil
-	})
+	if !p.ToCoordinator {
+		now := svc.nowRFC3339()
+		_ = svc.Store.WithLock(func() error {
+			latest, gErr := svc.Store.GetThreadUnlocked(proj, id)
+			if gErr != nil {
+				return gErr
+			}
+			latest.State = "working"
+			latest.TurnStartedAt = now
+			latest.UpdatedAt = now
+			if sErr := svc.Store.SaveThreadUnlocked(latest); sErr != nil {
+				return sErr
+			}
+			rec = latest
+			return nil
+		})
+	}
 	return &res, rec, nil
 }
 

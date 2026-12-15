@@ -326,12 +326,14 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			ThreadID     string                `json:"thread_id"`
 			Title        string                `json:"title"`
 			StatusPrefix string                `json:"status_prefix"`
+			StatusBadge  string                `json:"status_badge"`
 			Goal         string                `json:"goal"`
 			Agent        string                `json:"agent"`
 			Model        string                `json:"model"`
 			Effort       string                `json:"effort"`
 			Surface      string                `json:"surface"`
 			Repo         string                `json:"repo"`
+			RepoDir      string                `json:"repo_dir"`
 			BaseBranch   string                `json:"base_branch"`
 			Branch       string                `json:"branch"`
 			WorktreeName string                `json:"worktree_name"`
@@ -344,17 +346,25 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
 		}
+		repo := a.Repo
+		if strings.TrimSpace(repo) == "" {
+			repo = a.RepoDir
+		}
+		prefix := a.StatusPrefix
+		if strings.TrimSpace(prefix) == "" {
+			prefix = a.StatusBadge
+		}
 		return s.Svc.ThreadStart(ctx, service.StartThreadParams{
 			Project:      a.Project,
 			ThreadID:     a.ThreadID,
 			Title:        a.Title,
-			StatusPrefix: a.StatusPrefix,
+			StatusPrefix: prefix,
 			Goal:         a.Goal,
 			Agent:        a.Agent,
 			Model:        a.Model,
 			Effort:       a.Effort,
 			Surface:      a.Surface,
-			Repo:         a.Repo,
+			Repo:         repo,
 			BaseBranch:   a.BaseBranch,
 			Branch:       a.Branch,
 			WorktreeName: a.WorktreeName,
@@ -388,59 +398,83 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		var a struct {
 			Project     string `json:"project"`
 			Thread      string `json:"thread"`
+			ThreadID    string `json:"thread_id"`
 			Limit       int    `json:"limit"`
 			RefreshLive *bool  `json:"refresh_live"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
 		}
+		th := a.Thread
+		if strings.TrimSpace(th) == "" {
+			th = a.ThreadID
+		}
 		refresh := true
 		if a.RefreshLive != nil {
 			refresh = *a.RefreshLive
 		}
-		return s.Svc.ThreadRead(ctx, a.Project, a.Thread, a.Limit, refresh)
+		return s.Svc.ThreadRead(ctx, a.Project, th, a.Limit, refresh)
 
 	case "thread_message":
 		var a struct {
-			Project string `json:"project"`
-			Thread  string `json:"thread"`
-			Subject string `json:"subject"`
-			Message string `json:"message"`
-			Type    string `json:"type"`
+			Project           string `json:"project"`
+			Thread            string `json:"thread"`
+			ThreadID          string `json:"thread_id"`
+			Sender            string `json:"sender"`
+			ToCoordinator     bool   `json:"to_coordinator"`
+			NotifyCoordinator bool   `json:"notify_coordinator"`
+			Subject           string `json:"subject"`
+			Message           string `json:"message"`
+			Type              string `json:"type"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
 		}
-		mailRes, th, err := s.Svc.ThreadMessage(ctx, service.MessageThreadParams{
-			Project: a.Project,
-			Thread:  a.Thread,
-			Subject: a.Subject,
-			Message: a.Message,
-			Type:    a.Type,
+		th := a.Thread
+		if strings.TrimSpace(th) == "" {
+			th = a.ThreadID
+		}
+		toCoord := a.ToCoordinator || a.NotifyCoordinator || strings.EqualFold(strings.TrimSpace(a.Sender), "thread")
+		mailRes, rec, err := s.Svc.ThreadMessage(ctx, service.MessageThreadParams{
+			Project:       a.Project,
+			Thread:        th,
+			Subject:       a.Subject,
+			Message:       a.Message,
+			Type:          a.Type,
+			ToCoordinator: toCoord,
 		})
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"mail": mailRes, "thread": th}, nil
+		return map[string]any{"mail": mailRes, "thread": rec}, nil
 
 	case "thread_rename":
 		var a struct {
 			Project      string  `json:"project"`
 			Thread       string  `json:"thread"`
+			ThreadID     string  `json:"thread_id"`
 			Title        string  `json:"title"`
 			StatusPrefix *string `json:"status_prefix"`
+			StatusBadge  *string `json:"status_badge"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
 		}
+		th := a.Thread
+		if strings.TrimSpace(th) == "" {
+			th = a.ThreadID
+		}
 		params := service.RenameThreadParams{
 			Project: a.Project,
-			Thread:  a.Thread,
+			Thread:  th,
 			Title:   a.Title,
 		}
 		if a.StatusPrefix != nil {
 			params.HasStatusPrefix = true
 			params.StatusPrefix = *a.StatusPrefix
+		} else if a.StatusBadge != nil {
+			params.HasStatusPrefix = true
+			params.StatusPrefix = *a.StatusBadge
 		}
 		return s.Svc.ThreadRename(ctx, params)
 
@@ -448,15 +482,20 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		var a struct {
 			Project   string                `json:"project"`
 			Thread    string                `json:"thread"`
+			ThreadID  string                `json:"thread_id"`
 			Goal      *string               `json:"goal"`
 			Checklist []store.ChecklistItem `json:"checklist"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
 		}
+		th := a.Thread
+		if strings.TrimSpace(th) == "" {
+			th = a.ThreadID
+		}
 		params := service.ChecklistThreadParams{
 			Project:   a.Project,
-			Thread:    a.Thread,
+			Thread:    th,
 			Checklist: a.Checklist,
 		}
 		if a.Goal != nil {
@@ -467,16 +506,21 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 
 	case "thread_close":
 		var a struct {
-			Project string `json:"project"`
-			Thread  string `json:"thread"`
-			Unbind  bool   `json:"unbind"`
+			Project  string `json:"project"`
+			Thread   string `json:"thread"`
+			ThreadID string `json:"thread_id"`
+			Unbind   bool   `json:"unbind"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
 		}
+		th := a.Thread
+		if strings.TrimSpace(th) == "" {
+			th = a.ThreadID
+		}
 		return s.Svc.ThreadClose(service.CloseThreadParams{
 			Project: a.Project,
-			Thread:  a.Thread,
+			Thread:  th,
 			Unbind:  a.Unbind,
 		})
 
@@ -484,7 +528,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		var a struct {
 			Project    string `json:"project"`
 			TargetKind string `json:"target_kind"`
+			TargetType string `json:"target_type"`
 			Thread     string `json:"thread"`
+			ThreadID   string `json:"thread_id"`
 			BotName    string `json:"bot_name"`
 			BotChatID  string `json:"bot_chat_id"`
 			WakeAt     string `json:"wake_at"`
@@ -494,10 +540,18 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
 		}
+		tk := a.TargetKind
+		if strings.TrimSpace(tk) == "" {
+			tk = a.TargetType
+		}
+		th := a.Thread
+		if strings.TrimSpace(th) == "" {
+			th = a.ThreadID
+		}
 		return s.Svc.ScheduleWakeup(service.ScheduleWakeupParams{
 			Project:    a.Project,
-			TargetKind: a.TargetKind,
-			Thread:     a.Thread,
+			TargetKind: tk,
+			Thread:     th,
 			BotName:    a.BotName,
 			BotChatID:  a.BotChatID,
 			WakeAt:     a.WakeAt,
@@ -648,13 +702,14 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "thread_message",
-			"description": "稼働中または待機中のスレッドへ追加の指示・質問・返信を送る。",
+			"description": "稼働中または待機中のスレッドへ連絡を送るか、to_coordinator=true でスレッドからプロジェクトのコーディネーター Bot へ報告を送る。",
 			"inputSchema": objSchema(map[string]any{
-				"project": strProp("プロジェクト名（thread に URI を渡す場合は省略可）"),
-				"thread":  strProp("スレッド ID または orca://project/<project>/thread/<id>"),
-				"subject": strProp("件名（省略時はスレッド件名）"),
-				"message": strProp("送る本文"),
-				"type":    strProp("handoff | question | dispatch | status（既定 handoff）"),
+				"project":        strProp("プロジェクト名（thread に URI を渡す場合は省略可）"),
+				"thread":         strProp("スレッド ID または orca://project/<project>/thread/<id>"),
+				"to_coordinator": boolProp("true のときスレッドからプロジェクトのコーディネーター Bot へ連絡を送る（既定 false はコーディネーターからスレッドへの送信）"),
+				"subject":        strProp("件名（省略時はスレッド件名）"),
+				"message":        strProp("送る本文"),
+				"type":           strProp("handoff | question | dispatch | status（既定 handoff）"),
 			}, "thread", "message"),
 		},
 		{
