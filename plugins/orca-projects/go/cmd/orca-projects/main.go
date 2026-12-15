@@ -501,7 +501,11 @@ func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error
 		if asJSON {
 			return 0, writeJSON(stdout, map[string]any{"mail": mailRes, "thread": th})
 		}
-		fmt.Fprintf(stdout, "%s\tmessage_id=%s\n", th.URI, mailRes.MessageID)
+		target := project
+		if th != nil {
+			target = th.URI
+		}
+		fmt.Fprintf(stdout, "%s\tmessage_id=%s\trequest_id=%s\n", target, mailRes.MessageID, mailRes.RequestID)
 		return 0, nil
 
 	case "rename":

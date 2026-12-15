@@ -67,33 +67,34 @@ type ChecklistItem struct {
 }
 
 type ThreadRecord struct {
-	ID                   string          `json:"id"`
-	Project              string          `json:"project"`
-	URI                  string          `json:"uri"`
-	Title                string          `json:"title"`
-	StatusPrefix         string          `json:"status_prefix,omitempty"`
-	DisplayTitle         string          `json:"display_title"`
-	Goal                 string          `json:"goal,omitempty"`
-	Agent                string          `json:"agent"`
-	Model                string          `json:"model,omitempty"`
-	Effort               string          `json:"effort,omitempty"`
-	Surface              string          `json:"surface,omitempty"`
-	Repo                 string          `json:"repo,omitempty"`
-	Branch               string          `json:"branch,omitempty"`
-	WorktreeName         string          `json:"worktree_name,omitempty"`
-	WorktreePath         string          `json:"worktree_path"`
-	BindingPath          string          `json:"binding_path,omitempty"`
-	OrcaSessionID        string          `json:"orca_session_id,omitempty"`
-	OrcaHandle           string          `json:"orca_handle,omitempty"`
-	State                string          `json:"state"`
-	Checklist            []ChecklistItem `json:"checklist,omitempty"`
-	TurnStartedAt        string          `json:"turn_started_at,omitempty"`
-	LastObservedAt       string          `json:"last_observed_at,omitempty"`
-	LastNotifiedState    string          `json:"last_notified_state,omitempty"`
-	LastAssistantMessage string          `json:"last_assistant_message,omitempty"`
+	ID                    string          `json:"id"`
+	Project               string          `json:"project"`
+	URI                   string          `json:"uri"`
+	Title                 string          `json:"title"`
+	StatusPrefix          string          `json:"status_prefix,omitempty"`
+	DisplayTitle          string          `json:"display_title"`
+	Goal                  string          `json:"goal,omitempty"`
+	Agent                 string          `json:"agent"`
+	Model                 string          `json:"model,omitempty"`
+	Effort                string          `json:"effort,omitempty"`
+	Surface               string          `json:"surface,omitempty"`
+	Repo                  string          `json:"repo,omitempty"`
+	Branch                string          `json:"branch,omitempty"`
+	WorktreeName          string          `json:"worktree_name,omitempty"`
+	WorktreePath          string          `json:"worktree_path"`
+	BindingPath           string          `json:"binding_path,omitempty"`
+	OrcaSessionID         string          `json:"orca_session_id,omitempty"`
+	OrcaHandle            string          `json:"orca_handle,omitempty"`
+	State                 string          `json:"state"`
+	Checklist             []ChecklistItem `json:"checklist,omitempty"`
+	TurnStartedAt         string          `json:"turn_started_at,omitempty"`
+	LastObservedAt        string          `json:"last_observed_at,omitempty"`
+	LastNotifiedState     string          `json:"last_notified_state,omitempty"`
+	LastAssistantMessage  string          `json:"last_assistant_message,omitempty"`
 	CreatedAt             string          `json:"created_at"`
 	UpdatedAt             string          `json:"updated_at"`
 	ClosedAt              string          `json:"closed_at,omitempty"`
+	ForceRemove           bool            `json:"force_remove,omitempty"`
 	PendingWorktreeRemove bool            `json:"pending_worktree_remove,omitempty"`
 	WorktreeRemoved       bool            `json:"worktree_removed,omitempty"`
 	LastCloseError        string          `json:"last_close_error,omitempty"`
@@ -131,6 +132,7 @@ type WatchEvent struct {
 }
 
 type HourlyState struct {
+	LastFailureHour  string `json:"last_failure_hour,omitempty"`
 	LastCheckedAt    string `json:"last_checked_at,omitempty"`
 	LastReflectedSHA string `json:"last_reflected_sha,omitempty"`
 	LastReflectError string `json:"last_reflect_error,omitempty"`
@@ -229,7 +231,22 @@ func (s *Store) withLock(fn func() error) error {
 	if err := os.MkdirAll(s.Root, 0700); err != nil {
 		return err
 	}
-	lockPath := filepath.Join(s.Root, ".store.lock")
+	return withFileLock(filepath.Join(s.Root, ".store.lock"), fn)
+}
+
+func (s *Store) WithHourlyLock(project string, fn func() error) error {
+	slug, err := ValidateProjectSlug(project)
+	if err != nil {
+		return err
+	}
+	return withFileLock(filepath.Join(s.Root, ".hourly-"+slug+".lock"), fn)
+}
+
+func (s *Store) WithTickLock(fn func() error) error {
+	return withFileLock(filepath.Join(s.Root, ".daemon-tick.lock"), fn)
+}
+
+func withFileLock(lockPath string, fn func() error) error {
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err

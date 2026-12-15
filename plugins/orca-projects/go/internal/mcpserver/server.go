@@ -631,14 +631,14 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			callerCWD = s.effectiveCWD()
 		}
 		return s.Svc.ThreadClose(service.CloseThreadParams{
-			Project:      a.Project,
-			Thread:       th,
-			Unbind:       !keepBinding,
-			KeepBinding:  keepBinding,
+			Project:        a.Project,
+			Thread:         th,
+			Unbind:         !keepBinding,
+			KeepBinding:    keepBinding,
 			RemoveWorktree: !keepWorktree,
-			KeepWorktree: keepWorktree,
-			Force:        a.Force,
-			CallerCWD:    callerCWD,
+			KeepWorktree:   keepWorktree,
+			Force:          a.Force,
+			CallerCWD:      callerCWD,
 		})
 
 	case "thread_open":
@@ -895,11 +895,11 @@ func toolDefinitions(cur *service.CurrentThreadResponse) []map[string]any {
 			"inputSchema": objSchema(map[string]any{
 				"project":        strProp("プロジェクト名（thread に URI を渡す場合は省略可）"),
 				"thread":         strProp("スレッド ID または orca://project/<project>/thread/<id>"),
-				"to_coordinator": boolProp("true のときスレッドからプロジェクトのコーディネーター Bot へ連絡を送る（既定 false はコーディネーターからスレッドへの送信）"),
+				"to_coordinator": boolProp("true のとき project 指定だけでもプロジェクトのコーディネーター Bot へ連絡を送る（既定 false はコーディネーターからスレッドへの送信）"),
 				"subject":        strProp("件名（省略時はスレッド件名）"),
 				"message":        strProp("送る本文"),
 				"type":           strProp("handoff | question | dispatch | status（既定 handoff）"),
-			}, "thread", "message"),
+			}, "message"),
 		},
 		{
 			"name":        "thread_rename",

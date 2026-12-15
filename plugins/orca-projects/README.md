@@ -49,6 +49,12 @@ orca-projects mcp
 orca-projectsd --interval 5s --long-turn-threshold 600s
 ```
 
+## 外部からの通知
+
+`orca-projects thread message --project dashboard --to-coordinator --message '確認をお願いします' --json` で送信元のスレッドを指定せず Bot に連絡できる。送信元の Terminal が無いことを Orca が返した場合だけ Home Chat に送る。通常の Chat には `--to-coordinator` の代わりに `--thread <id>` を指定する。
+
+`mail.request_id` が返ったときは同じ環境の `orca agent wait <request-id> --json` でターンの終了を確認する。受付だけでは応答の成功と判定しない。
+
 ## 検査とテスト
 
 ```sh

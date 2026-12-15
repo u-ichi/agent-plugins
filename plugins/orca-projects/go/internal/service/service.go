@@ -146,8 +146,8 @@ type StartThreadParams struct {
 }
 
 type ReadThreadResponse struct {
-	Thread store.ThreadRecord `json:"thread"`
-	Live   *orcacli.LiveAgent `json:"live,omitempty"`
+	Thread store.ThreadRecord  `json:"thread"`
+	Live   *orcacli.LiveAgent  `json:"live,omitempty"`
 	Read   *orcacli.ReadResult `json:"read,omitempty"`
 }
 
@@ -300,9 +300,9 @@ func (svc *Service) ProjectCreate(ctx context.Context, p CreateProjectParams) (*
 			DefaultThreadEffort: applyClearableField("", p.DefaultThreadEffort),
 			AgentDefaults:       agentDefaults,
 			DefaultRepo:         strings.TrimSpace(p.DefaultRepo),
-			ProjectsRoot:       projRoot,
-			InstructionsPath:   svc.Store.InstructionsFile(slug),
-			SkillsRoot:         svc.Store.SkillsDir(slug),
+			ProjectsRoot:        projRoot,
+			InstructionsPath:    svc.Store.InstructionsFile(slug),
+			SkillsRoot:          svc.Store.SkillsDir(slug),
 			AppliedSHA:          strings.TrimSpace(p.SHA),
 			MCPServers:          mergeMCPSpecs(nil, p.MCPServers),
 			CreatedAt:           createdAt,
@@ -702,7 +702,7 @@ func (svc *Service) syncProjectSkills(rec *store.ProjectRecord, explicitSkillsSr
 			return err
 		}
 	}
-	oldBackup := filepath.Join(stageParent, ".skills-old-"+ fmt.Sprint(time.Now().UnixNano()))
+	oldBackup := filepath.Join(stageParent, ".skills-old-"+fmt.Sprint(time.Now().UnixNano()))
 	hasExisting := false
 	if _, err := os.Lstat(rec.SkillsRoot); err == nil {
 		hasExisting = true
@@ -1402,7 +1402,8 @@ func (svc *Service) ThreadList(ctx context.Context, project string, includeClose
 func applyLiveState(rec *store.ThreadRecord, live orcacli.LiveAgent, now string) bool {
 	changed := false
 	if live.State != "" && rec.State != "closed" && rec.State != live.State {
-		if live.State == "working" && rec.TurnStartedAt == "" {
+		if live.State == "working" {
+			rec.LastNotifiedState = ""
 			rec.TurnStartedAt = now
 		}
 		rec.State = live.State
@@ -1470,19 +1471,29 @@ func (svc *Service) ThreadMessage(ctx context.Context, p MessageThreadParams) (*
 	if strings.TrimSpace(p.Message) == "" {
 		return nil, nil, errors.New("message text is required")
 	}
-	proj, id, err := store.ResolveThreadRef(p.Project, p.Thread)
-	if err != nil {
-		return nil, nil, err
-	}
 	var rec *store.ThreadRecord
-	if err := svc.Store.WithLock(func() error {
-		t, e := svc.Store.GetThreadUnlocked(proj, id)
-		rec = t
-		return e
-	}); err != nil {
-		return nil, nil, err
+	var proj, id string
+	var err error
+	if p.ToCoordinator && strings.TrimSpace(p.Thread) == "" {
+		proj, err = store.ValidateProjectSlug(p.Project)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		proj, id, err = store.ResolveThreadRef(p.Project, p.Thread)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if err := svc.Store.WithLock(func() error {
+			t, e := svc.Store.GetThreadUnlocked(proj, id)
+			rec = t
+			return e
+		}); err != nil {
+			return nil, nil, err
+		}
 	}
-	if rec.State == "closed" && !p.ToCoordinator {
+	if !p.ToCoordinator && rec.State == "closed" {
 		return nil, nil, fmt.Errorf("thread %s is closed", rec.URI)
 	}
 	var to string
@@ -1496,6 +1507,9 @@ func (svc *Service) ThreadMessage(ctx context.Context, p MessageThreadParams) (*
 		}
 		to = "bot:" + strings.TrimSpace(projRec.BotName)
 	} else {
+		if os.Getenv("ORCA_TERMINAL_HANDLE") == "" && (rec.OrcaSessionID == "" || rec.Surface == "terminal" || strings.HasPrefix(rec.OrcaHandle, "term_")) {
+			return nil, nil, errors.New("external message requires a Chat session")
+		}
 		to, err = resolveThreadMailTarget(rec)
 		if err != nil {
 			return nil, nil, err
@@ -1504,7 +1518,10 @@ func (svc *Service) ThreadMessage(ctx context.Context, p MessageThreadParams) (*
 	subject := strings.TrimSpace(p.Subject)
 	if subject == "" {
 		if p.ToCoordinator {
-			subject = fmt.Sprintf("[%s] スレッド連絡: %s", proj, rec.DisplayTitle)
+			subject = "[" + proj + "] 連絡"
+			if rec != nil {
+				subject = fmt.Sprintf("[%s] スレッド連絡: %s", proj, rec.DisplayTitle)
+			}
 		} else {
 			subject = rec.DisplayTitle
 		}
@@ -1514,21 +1531,12 @@ func (svc *Service) ThreadMessage(ctx context.Context, p MessageThreadParams) (*
 		mailType = "handoff"
 	}
 	body := p.Message
-	if p.ToCoordinator && !strings.Contains(body, rec.URI) {
+	if p.ToCoordinator && rec != nil && !strings.Contains(body, rec.URI) {
 		body = fmt.Sprintf("送信元スレッド: %s (%s)\n\n%s", rec.DisplayTitle, rec.URI, body)
 	}
 	var res orcacli.MailResult
 	if !p.ToCoordinator && rec.OrcaSessionID != "" && !strings.HasPrefix(rec.OrcaHandle, "term_") {
-		if sendRes, sErr := svc.Orca.AgentSend(ctx, rec.OrcaSessionID, body); sErr == nil {
-			res = sendRes
-		} else {
-			res, err = svc.Orca.SendMail(ctx, orcacli.MailOptions{
-				To:      to,
-				Subject: subject,
-				Body:    body,
-				Type:    mailType,
-			})
-		}
+		res, err = svc.Orca.AgentSend(ctx, rec.OrcaSessionID, body)
 	} else {
 		res, err = svc.Orca.SendMail(ctx, orcacli.MailOptions{
 			To:      to,
@@ -1742,21 +1750,10 @@ func hasUnpushedCommitsInWorktree(ctx context.Context, wtPath string) (bool, err
 		return false, nil
 	}
 	if _, err := os.Lstat(filepath.Join(wtPath, ".git")); err != nil {
-		return false, nil
-	}
-	remotes, err := runGit(ctx, wtPath, "remote")
-	if err != nil || strings.TrimSpace(remotes) == "" {
-		return false, nil
-	}
-	remoteRefs, err := runGit(ctx, wtPath, "for-each-ref", "--format=%(refname)", "refs/remotes")
-	if err != nil || strings.TrimSpace(remoteRefs) == "" {
-		return false, nil
+		return false, err
 	}
 	countStr, err := runGit(ctx, wtPath, "rev-list", "--count", "HEAD", "--not", "--remotes")
-	if err != nil {
-		return false, nil
-	}
-	return strings.TrimSpace(countStr) != "" && strings.TrimSpace(countStr) != "0", nil
+	return strings.TrimSpace(countStr) != "0", err
 }
 
 func isPathInsideWorktree(callerCWD, wtPath string) bool {
@@ -1818,10 +1815,22 @@ func (svc *Service) CompletePendingClose(ctx context.Context, projectHint, threa
 		return nil, err
 	}
 	wtPath := strings.TrimSpace(rec.WorktreePath)
+	if !rec.PendingWorktreeRemove || rec.State != "closed" {
+		return rec, errors.New("no pending close")
+	}
 	var rmErr error
 	if wtPath != "" {
 		if _, statErr := os.Stat(wtPath); statErr == nil {
-			rmErr = svc.Orca.WorktreeRemove(ctx, wtPath, true, true)
+			if !rec.ForceRemove {
+				unpushed, e := hasUnpushedCommitsInWorktree(ctx, wtPath)
+				if e != nil {
+					return nil, e
+				}
+				if unpushed {
+					return nil, errors.New("unpublished commits prevent worktree removal")
+				}
+			}
+			rmErr = svc.Orca.WorktreeRemove(ctx, wtPath, rec.ForceRemove, true)
 			if rmErr != nil {
 				if _, afterStat := os.Stat(wtPath); errors.Is(afterStat, os.ErrNotExist) {
 					rmErr = nil
@@ -1876,7 +1885,9 @@ func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error
 	bg := context.Background()
 	wtPath := strings.TrimSpace(existing.WorktreePath)
 	if removeWT && wtPath != "" && !p.Force {
-		if unpushed, uErr := hasUnpushedCommitsInWorktree(bg, wtPath); uErr == nil && unpushed {
+		if unpushed, uErr := hasUnpushedCommitsInWorktree(bg, wtPath); uErr != nil {
+			return nil, uErr
+		} else if unpushed {
 			return nil, fmt.Errorf("worktree %s has unpushed local commits; push the branch first or pass force=true to discard", wtPath)
 		}
 	}
@@ -1908,6 +1919,7 @@ func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error
 		}
 		if removeWT && rec.WorktreePath != "" && !rec.WorktreeRemoved {
 			rec.PendingWorktreeRemove = true
+			rec.ForceRemove = p.Force
 		}
 		if err := svc.Store.SaveThreadUnlocked(rec); err != nil {
 			return err
@@ -2050,6 +2062,16 @@ func (svc *Service) CancelWakeup(id string) (*store.WakeupRecord, error) {
 
 // RunDaemonTick processes due wakeups and polls active threads for turn completions (including >600s long runs).
 func (svc *Service) RunDaemonTick(ctx context.Context, opts TickOptions) (TickReport, error) {
+	var report TickReport
+	err := svc.Store.WithTickLock(func() error {
+		var err error
+		report, err = svc.runDaemonTick(ctx, opts)
+		return err
+	})
+	return report, err
+}
+
+func (svc *Service) runDaemonTick(ctx context.Context, opts TickOptions) (TickReport, error) {
 	threshold := opts.LongTurnThreshold
 	if threshold <= 0 {
 		threshold = 600 * time.Second
@@ -2115,17 +2137,7 @@ func (svc *Service) RunDaemonTick(ctx context.Context, opts TickOptions) (TickRe
 		if targetErr != nil {
 			sendErr = targetErr
 		} else if w.TargetKind == "thread" && strings.HasPrefix(to, "orca_session_id:") {
-			if _, aErr := svc.Orca.AgentSend(ctx, to, w.Message); aErr == nil {
-				sendErr = nil
-			} else {
-				_, sendErr = svc.Orca.SendMail(ctx, orcacli.MailOptions{
-					To:      to,
-					Chat:    chat,
-					Subject: w.Subject,
-					Body:    w.Message,
-					Type:    "handoff",
-				})
-			}
+			_, sendErr = svc.Orca.AgentSend(ctx, to, w.Message)
 		} else {
 			_, sendErr = svc.Orca.SendMail(ctx, orcacli.MailOptions{
 				To:      to,
@@ -2213,7 +2225,8 @@ func (svc *Service) RunDaemonTick(ctx context.Context, opts TickOptions) (TickRe
 		}
 		report.CheckedThreads++
 		prevState := th.State
-		if live.State == prevState {
+		pending := (th.TurnStartedAt != "" || prevState == "working" || live.State == "blocked") && th.LastNotifiedState != live.State
+		if live.State == prevState && (live.State == "working" || !pending) {
 			continue
 		}
 
@@ -2221,6 +2234,9 @@ func (svc *Service) RunDaemonTick(ctx context.Context, opts TickOptions) (TickRe
 			_ = svc.Store.WithLock(func() error {
 				latest, gErr := svc.Store.GetThreadUnlocked(th.Project, th.ID)
 				if gErr != nil {
+					return nil
+				}
+				if latest.State == "closed" || latest.TurnStartedAt != th.TurnStartedAt {
 					return nil
 				}
 				latest.State = "working"
@@ -2241,11 +2257,10 @@ func (svc *Service) RunDaemonTick(ctx context.Context, opts TickOptions) (TickRe
 			}
 		}
 		longTurn := duration >= threshold
-		shouldNotify := (prevState == "working" || longTurn || live.State == "blocked") && th.LastNotifiedState != live.State
 
 		var notifiedBot string
 		proj, hasProj := projectsByName[th.Project]
-		if shouldNotify && hasProj && proj.BotName != "" {
+		if pending && hasProj && proj.BotName != "" {
 			kindLabel := "ターン完了"
 			if live.State == "blocked" {
 				kindLabel = "確認待ち停止"
@@ -2290,13 +2305,11 @@ func (svc *Service) RunDaemonTick(ctx context.Context, opts TickOptions) (TickRe
 			if gErr != nil {
 				return nil
 			}
-			latest.State = live.State
-			latest.LastObservedAt = nowStr
-			latest.UpdatedAt = nowStr
-			if live.LastAssistantMessage != "" {
-				latest.LastAssistantMessage = live.LastAssistantMessage
+			if latest.State == "closed" || latest.TurnStartedAt != th.TurnStartedAt {
+				return nil
 			}
-			if shouldNotify {
+			applyLiveState(latest, live, nowStr)
+			if notifiedBot != "" {
 				latest.LastNotifiedState = live.State
 			}
 			_ = svc.Store.SaveThreadUnlocked(latest)

@@ -32,15 +32,15 @@ type EnsureHourlyParams struct {
 }
 
 type HourlyEnsureResult struct {
-	Project          string `json:"project"`
-	BotName          string `json:"bot_name"`
-	AutomationID     string `json:"automation_id,omitempty"`
-	AutomationName   string `json:"automation_name"`
-	Trigger          string `json:"trigger"`
-	Enabled          bool   `json:"enabled"`
-	Precheck         string `json:"precheck"`
-	LookAroundOff    bool   `json:"look_around_off"`
-	Action           string `json:"action"` // "created", "updated", "disabled"
+	Project        string `json:"project"`
+	BotName        string `json:"bot_name"`
+	AutomationID   string `json:"automation_id,omitempty"`
+	AutomationName string `json:"automation_name"`
+	Trigger        string `json:"trigger"`
+	Enabled        bool   `json:"enabled"`
+	Precheck       string `json:"precheck"`
+	LookAroundOff  bool   `json:"look_around_off"`
+	Action         string `json:"action"` // "created", "updated", "disabled"
 }
 
 type HourlyPrecheckParams struct {
@@ -168,6 +168,16 @@ func buildHourlyPrompt(rec *store.ProjectRecord, repoDir string) string {
 }
 
 func (svc *Service) EnsureHourlyAutomation(ctx context.Context, p EnsureHourlyParams) (*HourlyEnsureResult, error) {
+	var result *HourlyEnsureResult
+	err := svc.Store.WithHourlyLock(p.Project, func() error {
+		var err error
+		result, err = svc.ensureHourlyAutomation(ctx, p)
+		return err
+	})
+	return result, err
+}
+
+func (svc *Service) ensureHourlyAutomation(ctx context.Context, p EnsureHourlyParams) (*HourlyEnsureResult, error) {
 	slug, err := store.ValidateProjectSlug(p.Project)
 	if err != nil {
 		return nil, err
@@ -291,15 +301,18 @@ func (svc *Service) EnsureHourlyAutomation(ctx context.Context, p EnsureHourlyPa
 	}
 
 	if matchedID != "" && matchedID != rec.HourlyAutomationID {
-		_ = svc.Store.WithLock(func() error {
+		err = svc.Store.WithLock(func() error {
 			latest, gErr := svc.Store.GetProjectUnlocked(slug)
 			if gErr != nil {
-				return nil
+				return gErr
 			}
 			latest.HourlyAutomationID = matchedID
 			latest.UpdatedAt = svc.nowRFC3339()
 			return svc.Store.SaveProjectUnlocked(latest)
 		})
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return &HourlyEnsureResult{
@@ -356,6 +369,16 @@ func runCommandCapture(ctx context.Context, bin string, args ...string) (string,
 // when instructions/skills changed, and returns ShouldRun=false (CLI exit code 1) so no LLM session starts.
 // During the 05:xx JST window (once per day) or when reflect fails, it returns ShouldRun=true (CLI exit code 0).
 func (svc *Service) HourlyPrecheck(ctx context.Context, p HourlyPrecheckParams) (*HourlyPrecheckResult, error) {
+	var result *HourlyPrecheckResult
+	err := svc.Store.WithHourlyLock(p.Project, func() error {
+		var err error
+		result, err = svc.hourlyPrecheck(ctx, p)
+		return err
+	})
+	return result, err
+}
+
+func (svc *Service) hourlyPrecheck(ctx context.Context, p HourlyPrecheckParams) (*HourlyPrecheckResult, error) {
 	slug, err := store.ValidateProjectSlug(p.Project)
 	if err != nil {
 		return nil, err
@@ -378,11 +401,14 @@ func (svc *Service) HourlyPrecheck(ctx context.Context, p HourlyPrecheckParams) 
 		}, nil
 	}
 
+	var reflectErrText string
 	if !p.SkipFetch {
 		if repoDir := svc.resolveConfigRepoDir(proj); repoDir != "" {
 			if _, statErr := os.Stat(filepath.Join(repoDir, ".git")); statErr == nil {
 				fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-				_, _ = runGit(fetchCtx, repoDir, "fetch", "--quiet", "origin", "main")
+				if _, e := runGit(fetchCtx, repoDir, "fetch", "--quiet", "origin", "main"); e != nil {
+					reflectErrText = e.Error()
+				}
 				cancel()
 			}
 		}
@@ -394,15 +420,18 @@ func (svc *Service) HourlyPrecheck(ctx context.Context, p HourlyPrecheckParams) 
 		CheckedAtJST: checkedAtJST,
 	}
 
-	var reflectErrText string
-	if core2Bin := resolveProjectsCore2Binary(); core2Bin != "" {
+	core2Bin := resolveProjectsCore2Binary()
+	if reflectErrText == "" && core2Bin == "" {
+		reflectErrText = "projects-core2 not found"
+	}
+	if reflectErrText == "" {
 		unchangedOut, uErr := runCommandCapture(ctx, core2Bin, "instructions-unchanged", "--orca-project", slug)
 		if uErr != nil || !strings.HasPrefix(strings.TrimSpace(unchangedOut), "変わりなし") {
 			refOut, rErr := runCommandCapture(ctx, core2Bin, "reflect", "--orca-project", slug)
 			res.ReflectOutput = refOut
 			if rErr != nil {
 				reflectErrText = rErr.Error()
-				res.ReflectError = reflectErrText
+
 			} else {
 				res.Reflected = true
 				if refreshed, gErr := svc.Store.GetProject(slug); gErr == nil && refreshed != nil {
@@ -412,6 +441,7 @@ func (svc *Service) HourlyPrecheck(ctx context.Context, p HourlyPrecheckParams) 
 		}
 	}
 
+	res.ReflectError = reflectErrText
 	todayJST := nowJST.Format("2006-01-02")
 	shouldRun := false
 	reason := "no_action_needed"
@@ -419,7 +449,7 @@ func (svc *Service) HourlyPrecheck(ctx context.Context, p HourlyPrecheckParams) 
 	err = svc.Store.WithLock(func() error {
 		st, gErr := svc.Store.GetHourlyStateUnlocked(slug)
 		if gErr != nil {
-			st = &store.HourlyState{}
+			return gErr
 		}
 		st.LastCheckedAt = checkedAtJST
 		if res.AppliedSHA != "" {
@@ -428,7 +458,9 @@ func (svc *Service) HourlyPrecheck(ctx context.Context, p HourlyPrecheckParams) 
 		st.LastReflectError = reflectErrText
 
 		if reflectErrText != "" {
-			shouldRun = true
+			hour := nowJST.Format("2006-01-02T15")
+			shouldRun = p.ForceDaily || st.LastFailureHour != hour
+			st.LastFailureHour = hour
 			reason = "reflect_error"
 			_ = svc.Store.AppendEventUnlocked(store.WatchEvent{
 				Timestamp: nowUTC.Format(time.RFC3339),

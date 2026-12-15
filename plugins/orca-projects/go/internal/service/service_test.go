@@ -150,7 +150,12 @@ elif args[:2] == ["agent", "read"]:
     st = found["state"] if found else "done"
     msg = found.get("lastAssistantMessage") or "ok"
     print(json.dumps({"ok": True, "result": {"state": st, "entries": [{"role": "assistant", "text": msg}]}}))
+elif args[:2] == ["agent", "send"]:
+    print(json.dumps({"ok": True, "result": {"request_id": "test_request"}}))
 elif args[:2] == ["orchestration", "send"]:
+    if os.getenv("TEST_MAIL_ERROR"):
+        print(json.dumps({"ok": False, "error": {"code": os.getenv("TEST_MAIL_ERROR")}}))
+        sys.exit(1)
     mid = "msg_" + uuid.uuid4().hex[:10]
     print(json.dumps({"ok": True, "result": {"id": mid}}))
 elif args[:3] == ["bot", "tools", "add"]:
@@ -546,6 +551,18 @@ func TestLifecycleLongTurnWatchAndWakeups(t *testing.T) {
 		t.Fatalf("expected working state, got %s", th.State)
 	}
 
+	p := service.MessageThreadParams{Project: "dashboard", ToCoordinator: true, Message: "通知"}
+	t.Setenv("TEST_MAIL_ERROR", "permission_denied")
+	if _, _, err := h.svc.ThreadMessage(ctx, p); err == nil {
+		t.Fatal("unexpected fallback")
+	}
+	t.Setenv("TEST_MAIL_ERROR", "no_active_sender_terminal")
+	mail, source, err := h.svc.ThreadMessage(ctx, p)
+	if err != nil || source != nil || mail.MessageID != "test_request" {
+		t.Fatalf("external send: %+v %v", mail, err)
+	}
+	t.Setenv("TEST_MAIL_ERROR", "")
+
 	// Rename & checklist & message.
 	renamed, err := h.svc.ThreadRename(ctx, service.RenameThreadParams{
 		Thread:          th.URI,
@@ -577,6 +594,15 @@ func TestLifecycleLongTurnWatchAndWakeups(t *testing.T) {
 	h.now = h.now.Add(750 * time.Second)
 	h.setLiveAgentState(t, th.OrcaSessionID, "done", "全検査が完了し PR を作成しました。")
 
+	if _, err := h.svc.ThreadList(ctx, "dashboard", false, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_MAIL_ERROR", "permission_denied")
+	failed, err := h.svc.RunDaemonTick(ctx, service.TickOptions{})
+	if err != nil || len(failed.Events) != 1 || failed.Events[0].NotifiedBot != "" {
+		t.Fatalf("failed notification: %+v %v", failed, err)
+	}
+	t.Setenv("TEST_MAIL_ERROR", "")
 	rep, err := h.svc.RunDaemonTick(ctx, service.TickOptions{LongTurnThreshold: 600 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -656,7 +682,7 @@ func TestLifecycleLongTurnWatchAndWakeups(t *testing.T) {
 		Thread:  th.URI,
 		Message: "最後の確認をお願いします",
 	})
-	if err != nil || !strings.HasPrefix(mailRes.MessageID, "msg_") {
+	if err != nil || mailRes.RequestID != "test_request" {
 		t.Fatalf("ThreadMessage failed: %+v err=%v", mailRes, err)
 	}
 
@@ -676,16 +702,16 @@ func TestLifecycleLongTurnWatchAndWakeups(t *testing.T) {
 		t.Fatalf("expected binding to be removed on close --unbind, got %+v", wb)
 	}
 
-	// Confirm mock orca CLI received orchestration send bodies intact.
+	// Verify the direct chat payload.
 	logs := h.readLogs(t)
 	foundFollowup := false
 	for _, row := range logs {
-		if row["body"] == "最後の確認をお願いします" {
+		if args, ok := row["args"].([]any); ok && len(args) > 3 && args[0] == "agent" && args[1] == "send" && args[3] == "最後の確認をお願いします" {
 			foundFollowup = true
 		}
 	}
 	if !foundFollowup {
-		t.Fatalf("expected orchestration send body in logs, got %d log entries", len(logs))
+		t.Fatalf("expected agent send body in logs, got %d log entries", len(logs))
 	}
 }
 
@@ -830,6 +856,11 @@ exit 0
 	}
 	if !preFail.ShouldRun || preFail.Reason != "reflect_error" {
 		t.Fatalf("expected ShouldRun=true on reflect failure, got %+v", preFail)
+	}
+
+	again, err := h.svc.HourlyPrecheck(ctx, service.HourlyPrecheckParams{Project: "dashboard", SkipFetch: true})
+	if err != nil || again.ShouldRun {
+		t.Fatalf("duplicate failure: %+v %v", again, err)
 	}
 
 	// 05:17 JST (2026-12-15 20:17 UTC = 2026-12-16 05:17 JST) -> runs once per day!

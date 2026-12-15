@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -39,6 +40,11 @@ func TestMCPServerLineAndContentLength(t *testing.T) {
 	lineIn.WriteString(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n")
 	lineIn.WriteString(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_create","arguments":{"project":"dashboard","title":"タスク管理","coordinator_agent":"pi","default_thread_agent":"agy","agent_defaults":{"agy":{"model":"gemini-4-neon","effort":"high"}}}}}` + "\n")
 	wtDir := filepath.Join(tmp, "wt-agy")
+	for _, args := range [][]string{{"init", wtDir}, {"-C", wtDir, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+	}
 	lineIn.WriteString(fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"thread_start","arguments":{"project":"dashboard","title":"MCP スレッド","agent":"agy","worktree_path":%q,"prompt":"調査する"}}}`, wtDir) + "\n")
 	lineIn.WriteString(fmt.Sprintf(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"thread_current","arguments":{"cwd":%q}}}`, wtDir) + "\n")
 
@@ -101,6 +107,12 @@ func TestMCPServerLineAndContentLength(t *testing.T) {
 	}
 
 	// Close from external CWD defaults to remove_worktree=true and unbind=true.
+	if _, err := svc.ThreadClose(service.CloseThreadParams{Thread: threadResp.Result.StructuredContent.URI}); err == nil || !strings.Contains(err.Error(), "unpushed") {
+		t.Fatalf("expected unpushed guard: %v", err)
+	}
+	if err := exec.Command("git", "-C", wtDir, "update-ref", "refs/remotes/origin/main", "HEAD").Run(); err != nil {
+		t.Fatal(err)
+	}
 	var closeIn, closeOut bytes.Buffer
 	closeIn.WriteString(fmt.Sprintf(`{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"thread_close","arguments":{"thread":%q}}}`, threadResp.Result.StructuredContent.URI) + "\n")
 	if err := srv.Serve(context.Background(), &closeIn, &closeOut); err != nil {

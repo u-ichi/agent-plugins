@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -60,6 +61,7 @@ type MailOptions struct {
 }
 
 type MailResult struct {
+	RequestID string          `json:"request_id,omitempty"`
 	MessageID string          `json:"message_id,omitempty"`
 	Raw       json.RawMessage `json:"raw,omitempty"`
 }
@@ -133,6 +135,14 @@ func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
 		fullArgs = append(fullArgs, "--environment", c.Environment)
 	}
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	if bin == DefaultMacAppOrcaBin && os.Getenv("ORCA_USER_DATA_PATH") == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir := filepath.Join(home, "orca-home", "userdata")
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				cmd.Env = append(os.Environ(), "ORCA_USER_DATA_PATH="+dir)
+			}
+		}
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -142,9 +152,12 @@ func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
 			errText = strings.TrimSpace(stdout.String())
 		}
 		if errText != "" {
-			return stdout.Bytes(), fmt.Errorf("orca %s: %w (%s)", strings.Join(args, " "), err, errText)
+			if stdout.Len() == 0 {
+				return stderr.Bytes(), fmt.Errorf("orca %s: %w (%s)", args[0], err, errText)
+			}
+			return stdout.Bytes(), fmt.Errorf("orca %s: %w (%s)", args[0], err, errText)
 		}
-		return stdout.Bytes(), fmt.Errorf("orca %s: %w", strings.Join(args, " "), err)
+		return stdout.Bytes(), fmt.Errorf("orca %s: %w", args[0], err)
 	}
 	return stdout.Bytes(), nil
 }
@@ -381,15 +394,19 @@ func (c *Client) AgentSend(ctx context.Context, sessionID, text string) (MailRes
 	if len(res) == 0 {
 		return MailResult{}, errors.New("orca agent send returned empty result")
 	}
-	msgID := firstString(res, "requestId", "messageId", "id", "message_id")
+	requestID := firstString(res, "request_id", "requestId")
+	if requestID == "" {
+		requestID = firstString(subMap(res, "receipt"), "request_id", "requestId")
+	}
+	msgID := firstString(res, "messageId", "id", "message_id")
 	if msgID == "" {
-		if rcpt := subMap(res, "receipt"); rcpt != nil {
-			msgID = firstString(rcpt, "requestId", "messageId", "id")
+		msgID = firstString(subMap(res, "receipt"), "messageId", "id", "message_id")
+		if msgID == "" {
+			msgID = requestID
 		}
 	}
-	return MailResult{
-		MessageID: msgID,
-		Raw:       append(json.RawMessage(nil), bytes.TrimSpace(out)...),
+	return MailResult{RequestID: requestID, MessageID: msgID,
+		Raw: append(json.RawMessage(nil), bytes.TrimSpace(out)...),
 	}, nil
 }
 
@@ -413,7 +430,7 @@ func (c *Client) ResolveBotChatSessionID(ctx context.Context, botName, preferred
 	if !ok || len(chats) == 0 {
 		return "", fmt.Errorf("bot %q has no active chats", bot)
 	}
-	var fallbackID string
+
 	for _, item := range chats {
 		m, ok := item.(map[string]any)
 		if !ok || m == nil {
@@ -429,14 +446,8 @@ func (c *Client) ResolveBotChatSessionID(ctx context.Context, botName, preferred
 		if home, _ := m["home"].(bool); home {
 			return StripSessionPrefix(cid), nil
 		}
-		if fallbackID == "" {
-			fallbackID = StripSessionPrefix(cid)
-		}
 	}
-	if fallbackID == "" {
-		return "", fmt.Errorf("bot %q has no open chat session", bot)
-	}
-	return fallbackID, nil
+	return "", fmt.Errorf("bot %q has no open Home Chat", bot)
 }
 
 func (c *Client) TerminalRename(ctx context.Context, termHandle, title string) error {
@@ -619,16 +630,21 @@ func (c *Client) SendMail(ctx context.Context, opts MailOptions) (MailResult, er
 		// so `orca orchestration send` fails with no_active_sender_terminal. Fall back to `orca agent send`
 		// against the bot's Home Chat session ID resolved via `orca bot chats`.
 		target := strings.TrimSpace(opts.To)
-		if strings.HasPrefix(target, "bot:") {
-			if chatSID, cErr := c.ResolveBotChatSessionID(ctx, strings.TrimPrefix(target, "bot:"), opts.Chat); cErr == nil && chatSID != "" {
-				text := opts.Body
-				if subject != "" && !strings.Contains(text, subject) {
-					text = fmt.Sprintf("【%s】\n%s", subject, text)
-				}
-				if sendRes, sErr := c.AgentSend(ctx, chatSID, text); sErr == nil {
-					return sendRes, nil
-				}
+		var failure struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if strings.HasPrefix(target, "bot:") && json.Unmarshal(out, &failure) == nil && failure.Error.Code == "no_active_sender_terminal" {
+			chatSID, cErr := c.ResolveBotChatSessionID(ctx, target, opts.Chat)
+			if cErr != nil {
+				return MailResult{}, cErr
 			}
+			text := opts.Body
+			if subject != "" && !strings.Contains(text, subject) {
+				text = fmt.Sprintf("【%s】\n%s", subject, text)
+			}
+			return c.AgentSend(ctx, chatSID, text)
 		}
 		return MailResult{}, err
 	}
