@@ -1,13 +1,10 @@
 {
-  "hooks": {
+  "projects-core2": {
     "PreInvocation": [
       {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${PROJECTS_CORE2_ROOT}/tools/projects-core2\" hook instruction-refresh"
-          }
-        ]
+        "type": "command",
+        "command": "\"${PROJECTS_CORE2_ROOT}/tools/projects-core2\" hook instruction-refresh",
+        "timeout": 10
       }
     ]
   }

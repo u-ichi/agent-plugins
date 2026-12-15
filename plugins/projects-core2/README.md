@@ -93,7 +93,7 @@ projects-core2 init --remove [--orca-project <name>]
 
 - Claude Code: plugin として有効にするか、`~/.claude/settings.json` の `hooks` に `hooks/hooks.json` の内容を登録する。
 - Codex: `~/.codex/hooks.json` に `hooks/hooks.json` の `SessionStart`・`UserPromptSubmit`・`PreToolUse`・`PostToolUse` を登録する（`${CLAUDE_PLUGIN_ROOT}` は配置先パスに置き換える）。
-- Antigravity: `~/.gemini/antigravity/hooks/hooks.json`（または作業スペースの `.antigravity/hooks/hooks.json`）に `hooks/antigravity-hooks.json` の `PreInvocation` を登録する（`${PROJECTS_CORE2_ROOT}` は配置先パスに置き換える）。
+- Antigravity: `~/.gemini/config/hooks.json`（または作業スペースの `.gemini/config/hooks.json`）に `hooks/antigravity-hooks.json` の `projects-core2` エントリ（`PreInvocation`）を登録する（`${PROJECTS_CORE2_ROOT}` は配置先パスに置き換える）。
 - Pi: `pi/projects-core2.ts` を `~/.pi/agent/extensions/projects-core2.ts` に配置する。
 
 ## テスト

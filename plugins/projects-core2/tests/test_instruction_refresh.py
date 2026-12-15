@@ -51,7 +51,7 @@ class HookTests(unittest.TestCase):
                     if any("hook instruction-refresh" in hook["command"] for hook in group["hooks"])]
             for event, groups in registered.items()
         }
-        cls.agy_hooks = json.loads((PLUGIN / "hooks/antigravity-hooks.json").read_text(encoding="utf-8"))["hooks"]
+        cls.agy_hooks = json.loads((PLUGIN / "hooks/antigravity-hooks.json").read_text(encoding="utf-8"))["projects-core2"]
 
         cache = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cache.cleanup)
@@ -179,8 +179,8 @@ class HookTests(unittest.TestCase):
             self.assertEqual(group.get("matcher"), matcher)
             self.assertEqual(len(group["hooks"]), count)
         self.assertEqual(set(self.agy_hooks), {"PreInvocation"})
-        [agy_group] = self.agy_hooks["PreInvocation"]
-        self.assertEqual(len(agy_group["hooks"]), 1)
+        [agy_handler] = self.agy_hooks["PreInvocation"]
+        self.assertEqual(agy_handler["type"], "command")
 
     def test_first_user_instructions_win_and_nonce_must_match(self):
         self.assertIsNone(self.submit(instruction_block("saved instructions")))
@@ -1344,8 +1344,7 @@ class HookTests(unittest.TestCase):
             ],
             check=True, env=self.env, capture_output=True, text=True,
         )
-        [group] = self.agy_hooks["PreInvocation"]
-        [registered] = group["hooks"]
+        [registered] = self.agy_hooks["PreInvocation"]
         command = registered["command"].replace("${PROJECTS_CORE2_ROOT}", str(PLUGIN))
 
         def call_agy(inv_num):
