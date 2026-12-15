@@ -94,6 +94,9 @@ type CreateProjectParams struct {
 	SHA                 string
 	MCPServers          []store.MCPServerSpec
 	RegisterBotTools    bool
+	HourlyMinute        *int
+	HourlyEnabled       *bool
+	EnsureHourly        bool
 }
 
 type UpdateProjectParams struct {
@@ -116,6 +119,9 @@ type UpdateProjectParams struct {
 	SHA                 string
 	MCPServers          []store.MCPServerSpec
 	RegisterBotTools    bool
+	HourlyMinute        *int
+	HourlyEnabled       *bool
+	EnsureHourly        bool
 }
 
 type StartThreadParams struct {
@@ -297,10 +303,23 @@ func (svc *Service) ProjectCreate(ctx context.Context, p CreateProjectParams) (*
 			ProjectsRoot:       projRoot,
 			InstructionsPath:   svc.Store.InstructionsFile(slug),
 			SkillsRoot:         svc.Store.SkillsDir(slug),
-			AppliedSHA:         strings.TrimSpace(p.SHA),
-			MCPServers:         mergeMCPSpecs(nil, p.MCPServers),
-			CreatedAt:          createdAt,
-			UpdatedAt:          now,
+			AppliedSHA:          strings.TrimSpace(p.SHA),
+			MCPServers:          mergeMCPSpecs(nil, p.MCPServers),
+			CreatedAt:           createdAt,
+			UpdatedAt:           now,
+		}
+		if existing != nil {
+			rec.HourlyEnabled = existing.HourlyEnabled
+			rec.HourlyMinute = existing.HourlyMinute
+			rec.HourlyAutomationID = existing.HourlyAutomationID
+		}
+		if p.HourlyEnabled != nil {
+			en := *p.HourlyEnabled
+			rec.HourlyEnabled = &en
+		}
+		if p.HourlyMinute != nil {
+			m := *p.HourlyMinute
+			rec.HourlyMinute = &m
 		}
 		if err := svc.Store.SaveProjectUnlocked(rec); err != nil {
 			return err
@@ -335,6 +354,14 @@ func (svc *Service) ProjectCreate(ctx context.Context, p CreateProjectParams) (*
 			if err := svc.Orca.BotToolsAdd(ctx, created.BotName, srv.Name, srv.Target); err != nil {
 				return created, fmt.Errorf("register MCP tool %q on bot %q: %w", srv.Name, created.BotName, err)
 			}
+		}
+	}
+	if p.EnsureHourly && created.BotName != "" {
+		if _, hErr := svc.EnsureHourlyAutomation(ctx, EnsureHourlyParams{Project: created.Name}); hErr != nil {
+			return created, fmt.Errorf("ensure hourly automation for %q: %w", created.Name, hErr)
+		}
+		if refreshed, gErr := svc.Store.GetProject(created.Name); gErr == nil && refreshed != nil {
+			created = refreshed
 		}
 	}
 	return created, nil
@@ -422,6 +449,14 @@ func (svc *Service) ProjectUpdateSettings(ctx context.Context, p UpdateProjectPa
 		if len(p.MCPServers) > 0 {
 			rec.MCPServers = mergeMCPSpecs(rec.MCPServers, p.MCPServers)
 		}
+		if p.HourlyEnabled != nil {
+			en := *p.HourlyEnabled
+			rec.HourlyEnabled = &en
+		}
+		if p.HourlyMinute != nil {
+			m := *p.HourlyMinute
+			rec.HourlyMinute = &m
+		}
 		rec.InstructionsPath = svc.Store.InstructionsFile(slug)
 		rec.SkillsRoot = svc.Store.SkillsDir(slug)
 		rec.UpdatedAt = now
@@ -455,6 +490,14 @@ func (svc *Service) ProjectUpdateSettings(ctx context.Context, p UpdateProjectPa
 			if err := svc.Orca.BotToolsAdd(ctx, updated.BotName, srv.Name, srv.Target); err != nil {
 				return updated, fmt.Errorf("register MCP tool %q on bot %q: %w", srv.Name, updated.BotName, err)
 			}
+		}
+	}
+	if p.EnsureHourly && updated.BotName != "" {
+		if _, hErr := svc.EnsureHourlyAutomation(ctx, EnsureHourlyParams{Project: updated.Name}); hErr != nil {
+			return updated, fmt.Errorf("ensure hourly automation for %q: %w", updated.Name, hErr)
+		}
+		if refreshed, gErr := svc.Store.GetProject(updated.Name); gErr == nil && refreshed != nil {
+			updated = refreshed
 		}
 	}
 	return updated, nil
@@ -746,6 +789,9 @@ func (svc *Service) bindBotAndActiveThreadsUnlocked(rec *store.ProjectRecord) er
 			if err := syncBotSoulContext(botDir, rec, coordBundlePath, coordBundleContent); err != nil && !isPermissionDenied(err) {
 				return fmt.Errorf("sync bot SOUL.md %s: %w", botDir, err)
 			}
+			if err := syncBotToolsJSON(botDir); err != nil && !isPermissionDenied(err) {
+				return fmt.Errorf("sync bot-tools.json %s: %w", botDir, err)
+			}
 		}
 	}
 	threads, err := svc.Store.ListThreadsUnlocked(rec.Name, false)
@@ -876,7 +922,7 @@ func (svc *Service) compileRoleBundlesUnlocked(rec *store.ProjectRecord) (coordP
 	fmt.Fprintf(&coord, "- スキルディレクトリ: `%s`\n", rec.SkillsRoot)
 	fmt.Fprintf(&coord, "- 新規スレッドの標準設定: %s（確認は `project_get`、変更は `project_update_settings` の `default_thread_agent`・`default_thread_model`・`default_thread_effort`・`agent_defaults` で即時反映できる）\n", defaultsSummary)
 	coord.WriteString("- 高速実行規約: このバンドルにはプロジェクト指示（`current.md`）、`coordinator-rules/SKILL.md`、`orca-coordinator.md`、および `poteto-mode/SKILL.md` が Go によって事前結合されています。会話開始時のこれら個別ファイルの Read や `find ~/.claude/plugins` のシェル実行は一切行わず、新規依頼では即座に `orca-projects` MCP の `thread_start`（既存スレッド確認が必要な場合のみ `thread_list` 1 回）を呼び出してください。\n")
-	coord.WriteString("- 画面シンプル化規約: `thread_start` の `prompt` には達成すべき目的・対象・完了条件だけを簡潔に渡し、`<orca-project-thread>` タグや「まず skill を読む」「結合済みファイルを読む」などの内部手順を書かないでください。また利用者が明示していない限り、調査や確認のスレッドに対して `tazuna` の `put_thread_state` などの状態同期まで止めさせる「読み取りのみ」制約を付け足さないでください。チャット画面への応答でも内部 skill 名や読み込みの途中実況は出さず結論から簡潔に答えてください。\n\n")
+	coord.WriteString("- 画面シンプル化規約: `thread_start` の `prompt` には達成すべき目的・対象・完了条件だけを簡潔に渡し、`<orca-project-thread>` タグや「まず skill を読む」「結合済みファイルを読む」などの内部手順を書かないでください。また利用者が明示していない限り、調査や確認のスレッドに対して `tazuna` の `put_thread_state` などの状態同期まで止めさせる「読み取りのみ」制約を付け足さないでください。HTML 資料・一覧・設計文書の作成をスレッドに依頼するときは、skill「html-artifact」に従いプロジェクトの公開先（指定が無ければ `publicar.u-kt.com`、MCP `publicar_u-kt_com`）へ公開して URL を返すよう依頼し、「一般公開せずローカルファイルのみ」等の制限を付けないでください。チャット画面への応答でも内部 skill 名や読み込みの途中実況は出さず結論から簡潔に答えてください。\n\n")
 	coord.WriteString(baseText)
 	appendOptionalFileSection(&coord, "事前結合 skill: coordinator-rules", filepath.Join(rec.SkillsRoot, "coordinator-rules", "SKILL.md"))
 	appendOptionalFileSection(&coord, "事前結合 reference: orca-coordinator", filepath.Join(rec.SkillsRoot, "coordinator-rules", "references", "orca-coordinator.md"))
@@ -987,6 +1033,7 @@ func (svc *Service) writeThreadInstanceBundle(proj *store.ProjectRecord, threadI
 	fmt.Fprintf(&out, "- thread_uri: `%s`\n", threadURI)
 	fmt.Fprintf(&out, "- thread_title: `%s`\n", cleanTitle)
 	fmt.Fprintf(&out, "- skills_root: `%s`\n", proj.SkillsRoot)
+	out.WriteString("- 資料公開ルール: HTML 資料・一覧・調査結果・設計文書を作成または改訂するときは skill「html-artifact」に従い、標準 MCP で登録済みの `publicar_u-kt_com`（プロジェクト指示に `publicar.clinial.co.jp` の指定があるときは `publicar_clinial_co_jp`）を使って公開し、公開 URL を返信に添えてください。\n")
 	out.WriteString("- 応答ルール: 内部 skill 名・playbook 名・原則名やルールファイルを読み取る旨の途中実況はチャット画面に出力せず、作業結果と結論だけを簡潔に出力してください。\n\n")
 	out.WriteString(strings.TrimSpace(threadBundleContent))
 	out.WriteByte('\n')

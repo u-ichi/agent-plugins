@@ -100,4 +100,17 @@ func TestCLIUpdateSettingsCompatibleWithProjectsCore2Reflect(t *testing.T) {
 	if err != nil || code != 0 || !strings.Contains(curOut.String(), "orca://project/dashboard/thread/") {
 		t.Fatalf("thread current failed: exit=%d err=%v out=%s", code, err, curOut.String())
 	}
+
+	// Verify `orca-projects hourly precheck` returns exit code 1 when no LLM run is needed.
+	t.Setenv("PROJECTS_CORE2_BIN", "")
+	var preOut bytes.Buffer
+	code, err = run(context.Background(), []string{"hourly", "precheck", "--project", "dashboard", "--skip-fetch"}, strings.NewReader(""), &preOut)
+	if err != nil || (code != 0 && code != 1) {
+		t.Fatalf("hourly precheck unexpected error: code=%d err=%v out=%s", code, err, preOut.String())
+	}
+	preOut.Reset()
+	code, err = run(context.Background(), []string{"hourly", "precheck", "--project", "dashboard", "--force-daily", "--skip-fetch"}, strings.NewReader(""), &preOut)
+	if err != nil || code != 0 || !strings.Contains(preOut.String(), "should_run=true") {
+		t.Fatalf("hourly precheck --force-daily expected exit 0: code=%d err=%v out=%s", code, err, preOut.String())
+	}
 }

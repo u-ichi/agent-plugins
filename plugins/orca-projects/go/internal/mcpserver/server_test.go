@@ -61,8 +61,8 @@ func TestMCPServerLineAndContentLength(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &toolsResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(toolsResp.Result.Tools) != 15 {
-		t.Fatalf("expected 15 MCP tools, got %d", len(toolsResp.Result.Tools))
+	if len(toolsResp.Result.Tools) != 17 {
+		t.Fatalf("expected 17 MCP tools, got %d", len(toolsResp.Result.Tools))
 	}
 
 	var threadResp struct {
@@ -93,8 +93,8 @@ func TestMCPServerLineAndContentLength(t *testing.T) {
 	if len(wtLines) != 2 {
 		t.Fatalf("expected 2 responses from srvInWT, got %d", len(wtLines))
 	}
-	if !strings.Contains(wtLines[0], threadResp.Result.StructuredContent.URI) || !strings.Contains(wtLines[0], "put_thread_state") {
-		t.Fatalf("expected initialize instructions to embed thread URI and tazuna guidance, got: %s", wtLines[0])
+	if !strings.Contains(wtLines[0], threadResp.Result.StructuredContent.URI) || !strings.Contains(wtLines[0], "put_thread_state") || !strings.Contains(wtLines[0], "publicar_u-kt_com") {
+		t.Fatalf("expected initialize instructions to embed thread URI, tazuna, and publicar guidance, got: %s", wtLines[0])
 	}
 	if !strings.Contains(wtLines[1], threadResp.Result.StructuredContent.URI) {
 		t.Fatalf("expected tools/list description to embed ambient thread URI, got: %s", wtLines[1])

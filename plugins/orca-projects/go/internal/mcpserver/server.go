@@ -63,7 +63,8 @@ func buildMCPInstructions(cur *service.CurrentThreadResponse) string {
 		fmt.Fprintf(&b, "1. 作業開始時（初回および再開ターンの最初）に、ほかの調査・編集より先に tazuna MCP の put_thread_state（thread_url=%q, title=%q, next=\"claude\"）を呼んで「実行中」に登録してください。\n", cur.ThreadURI, title)
 		fmt.Fprintf(&b, "2. 応答を返してターンを終える前に、必ず tazuna MCP の put_thread_state（thread_url=%q, title=%q, next=\"owner\", waiting_for=\"利用者に確認・報告している内容\"）を呼んで「自分の対応」に載せてください（外部完了待ちなら next=\"external\" と check_at）。\n", cur.ThreadURI, title)
 		fmt.Fprintf(&b, "3. 利用者から「閉じて」等のクローズ指示を受けたときは、先に tazuna MCP の put_thread_state（thread_url=%q, title=%q, next=\"closed\"）を呼び、最後に orca-projects MCP の thread_close（thread=%q）を呼んで簡潔に完了を返答してください（Orca 上のセッションと作業ツリーが自動で閉じられます）。\n", cur.ThreadURI, title, cur.ThreadURI)
-		b.WriteString("4. 内部 skill 名・playbook 名やファイル読み取りの途中実況はチャット画面に出力せず、結論と必要な根拠だけを簡潔に書いてください。\n")
+		b.WriteString("4. HTML 資料・一覧・調査結果・設計文書を作成または改訂するときは skill「html-artifact」に従い、標準 MCP の publicar_u-kt_com（プロジェクト指示に publicar.clinial.co.jp の指定があるときは publicar_clinial_co_jp）で公開して URL を返してください。\n")
+		b.WriteString("5. 内部 skill 名・playbook 名やファイル読み取りの途中実況はチャット画面に出力せず、結論と必要な根拠だけを簡潔に書いてください。\n")
 		if strings.TrimSpace(cur.Instructions) != "" {
 			b.WriteString("\n--- 事前結合済みのプロジェクト・スレッド指示 ---\n")
 			b.WriteString(strings.TrimSpace(cur.Instructions))
@@ -314,6 +315,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SHA                 string                              `json:"sha"`
 			MCPServers          []store.MCPServerSpec               `json:"mcp_servers"`
 			RegisterBotTools    bool                                `json:"register_bot_tools"`
+			HourlyMinute        *int                                `json:"hourly_minute"`
+			HourlyEnabled       *bool                               `json:"hourly_enabled"`
+			EnsureHourly        bool                                `json:"ensure_hourly"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
@@ -338,6 +342,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SHA:                 a.SHA,
 			MCPServers:          a.MCPServers,
 			RegisterBotTools:    a.RegisterBotTools,
+			HourlyMinute:        a.HourlyMinute,
+			HourlyEnabled:       a.HourlyEnabled,
+			EnsureHourly:        a.EnsureHourly,
 		})
 
 	case "project_update_settings":
@@ -361,6 +368,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SHA                 string                              `json:"sha"`
 			MCPServers          []store.MCPServerSpec               `json:"mcp_servers"`
 			RegisterBotTools    bool                                `json:"register_bot_tools"`
+			HourlyMinute        *int                                `json:"hourly_minute"`
+			HourlyEnabled       *bool                               `json:"hourly_enabled"`
+			EnsureHourly        bool                                `json:"ensure_hourly"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
@@ -385,6 +395,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SHA:                 a.SHA,
 			MCPServers:          a.MCPServers,
 			RegisterBotTools:    a.RegisterBotTools,
+			HourlyMinute:        a.HourlyMinute,
+			HourlyEnabled:       a.HourlyEnabled,
+			EnsureHourly:        a.EnsureHourly,
 		})
 
 	case "thread_current":
@@ -626,6 +639,43 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			KeepWorktree: keepWorktree,
 			Force:        a.Force,
 			CallerCWD:    callerCWD,
+		})
+
+	case "thread_open":
+		var a struct {
+			Project  string `json:"project"`
+			Thread   string `json:"thread"`
+			ThreadID string `json:"thread_id"`
+			URI      string `json:"uri"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return nil, err
+		}
+		target := strings.TrimSpace(a.URI)
+		if target == "" {
+			target = strings.TrimSpace(a.Thread)
+		}
+		if target == "" {
+			target = strings.TrimSpace(a.ThreadID)
+		}
+		return s.Svc.OpenTarget(ctx, service.OpenTargetParams{
+			Project: a.Project,
+			Target:  target,
+		})
+
+	case "hourly_ensure":
+		var a struct {
+			Project string `json:"project"`
+			Minute  *int   `json:"minute"`
+			Enabled *bool  `json:"enabled"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return nil, err
+		}
+		return s.Svc.EnsureHourlyAutomation(ctx, service.EnsureHourlyParams{
+			Project: a.Project,
+			Minute:  a.Minute,
+			Enabled: a.Enabled,
 		})
 
 	case "schedule_wakeup":
@@ -881,6 +931,24 @@ func toolDefinitions(cur *service.CurrentThreadResponse) []map[string]any {
 				"remove_worktree": boolProp("Orca 上のセッションと作業ツリーを閉じて削除するか（省略時は既定 true。作業ツリーを残す場合のみ false を指定）"),
 				"force":           boolProp("未 push のローカル commit がある場合でも破棄して強制削除するか（既定 false）"),
 			}),
+		},
+		{
+			"name":        "thread_open",
+			"description": "指定した Orca スレッドの作業ツリー（orca://project/<project>/thread/<id>）またはコーディネーター Bot の Home Chat（orca://project/<project>）を Orca.app 上で開いて前面に表示する。",
+			"inputSchema": objSchema(map[string]any{
+				"project": strProp("プロジェクト名（uri を渡す場合は省略可）"),
+				"thread":  strProp("スレッド ID または orca://project/<project>/thread/<id>"),
+				"uri":     strProp("orca://project/<project>/thread/<id> または orca://project/<project>"),
+			}),
+		},
+		{
+			"name":        "hourly_ensure",
+			"description": "プロジェクトの毎時の処理（skill「hourly-run」相当：非5時台は --precheck で無変更時スキップ・変更時 reflect、JST 5時台は巡回・点検・hourly.md 実行）を Orca の定期自動化（orca automations）に冪等登録し、Bot 組み込みの4時間見回りをオフにする。",
+			"inputSchema": objSchema(map[string]any{
+				"project": strProp("プロジェクト名（例: dashboard）"),
+				"minute":  map[string]any{"type": "integer", "description": "毎時の起動分（0〜59。省略時は settings.md の毎時の処理時刻または 17）"},
+				"enabled": boolProp("有効にするか（既定 true、false で無効化）"),
+			}, "project"),
 		},
 		{
 			"name":        "schedule_wakeup",

@@ -76,7 +76,7 @@ func setupHarness(t *testing.T) *testHarness {
 	runCmd(t, targetRepo, "git", "commit", "-m", "initial")
 
 	// Write mock orca CLI script in Python3 for accurate JSON output and body-file capture.
-	if err := os.WriteFile(orcaState, []byte(`{"agents":[]}`), 0600); err != nil {
+	if err := os.WriteFile(orcaState, []byte(`{"agents":[],"automations":[]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	mockBin := filepath.Join(tmp, "mock-orca")
@@ -155,6 +155,51 @@ elif args[:2] == ["orchestration", "send"]:
     print(json.dumps({"ok": True, "result": {"id": mid}}))
 elif args[:3] == ["bot", "tools", "add"]:
     print(json.dumps({"ok": True, "result": {"added": True}}))
+elif args[:3] == ["bot", "look-around", "set"]:
+    print(json.dumps({"ok": True, "result": {"change": "Look around turned off"}}))
+elif args[:2] == ["bot", "chats"]:
+    if len(args) >= 3 and args[2] == "open":
+        cid = args[3]
+        print(json.dumps({"ok": True, "result": {"opened": cid}}))
+    else:
+        print(json.dumps({"ok": True, "result": {"chats": [{"id": "chat_home_coord", "home": True, "closed": False}]}}))
+elif args[:2] == ["worktree", "activate"]:
+    wt = args[args.index("--worktree") + 1] if "--worktree" in args else ""
+    print(json.dumps({"ok": True, "result": {"activated": wt}}))
+elif args[:2] == ["automations", "list"]:
+    print(json.dumps({"ok": True, "result": {"automations": state.get("automations", [])}}))
+elif args[:2] == ["automations", "create"]:
+    aid = "auto_" + uuid.uuid4().hex[:8]
+    item = {
+        "id": aid,
+        "name": args[args.index("--name") + 1],
+        "botName": args[args.index("--bot") + 1] if "--bot" in args else "",
+        "trigger": args[args.index("--trigger") + 1] if "--trigger" in args else "",
+        "precheck": args[args.index("--precheck") + 1] if "--precheck" in args else "",
+        "prompt": args[args.index("--prompt") + 1] if "--prompt" in args else "",
+        "enabled": "--disabled" not in args,
+    }
+    state.setdefault("automations", []).append(item)
+    save_state()
+    print(json.dumps({"ok": True, "result": {"id": aid, "automation": item}}))
+elif args[:2] == ["automations", "edit"]:
+    aid = args[2]
+    for item in state.get("automations", []):
+        if item["id"] == aid:
+            if "--name" in args:
+                item["name"] = args[args.index("--name") + 1]
+            if "--trigger" in args:
+                item["trigger"] = args[args.index("--trigger") + 1]
+            if "--precheck" in args:
+                item["precheck"] = args[args.index("--precheck") + 1]
+            if "--prompt" in args:
+                item["prompt"] = args[args.index("--prompt") + 1]
+            if "--disabled" in args:
+                item["enabled"] = False
+            elif "--enabled" in args:
+                item["enabled"] = True
+    save_state()
+    print(json.dumps({"ok": True, "result": {"id": aid}}))
 elif args[:2] == ["agent", "models"]:
     ag = args[args.index("--agent") + 1] if "--agent" in args else "codex"
     defaults = {
@@ -641,5 +686,188 @@ func TestLifecycleLongTurnWatchAndWakeups(t *testing.T) {
 	}
 	if !foundFollowup {
 		t.Fatalf("expected orchestration send body in logs, got %d log entries", len(logs))
+	}
+}
+
+func TestOpenTargetHourlyPrecheckAndBotToolsSync(t *testing.T) {
+	h := setupHarness(t)
+	ctx := context.Background()
+
+	// Prepare fake binaries for orca-projects, agent-host, and projects-core2.
+	tmpBin := t.TempDir()
+	fakeOrcaProjects := filepath.Join(tmpBin, "orca-projects")
+	if err := os.WriteFile(fakeOrcaProjects, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	fakeAgentHost := filepath.Join(tmpBin, "agent-host")
+	if err := os.WriteFile(fakeAgentHost, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	core2StateFile := filepath.Join(tmpBin, "core2-mode.txt")
+	if err := os.WriteFile(core2StateFile, []byte("unchanged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fakeCore2 := filepath.Join(tmpBin, "projects-core2")
+	core2Script := fmt.Sprintf(`#!/bin/sh
+mode=$(cat %q)
+cmd="$1"
+if [ "$cmd" = "instructions-unchanged" ]; then
+  if [ "$mode" = "unchanged" ]; then
+    echo "変わりなし (1111111)"
+    exit 0
+  fi
+  echo "変更あり"
+  exit 1
+fi
+if [ "$cmd" = "reflect" ]; then
+  if [ "$mode" = "fail" ]; then
+    echo "git fetch failed" >&2
+    exit 1
+  fi
+  echo "reflected 3333333"
+  exit 0
+fi
+exit 0
+`, core2StateFile)
+	if err := os.WriteFile(fakeCore2, []byte(core2Script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("U1_ORCA_PROJECTS_BIN", fakeOrcaProjects)
+	t.Setenv("U1_AGENT_HOST_BIN", fakeAgentHost)
+	t.Setenv("PROJECTS_CORE2_BIN", fakeCore2)
+
+	// Seed existing bot-tools.json with tazuna credential so we verify credentials are preserved while publicar_* and orca-projects are added.
+	botOrcaDir := filepath.Join(h.botsDir, "coordinator", ".orca")
+	if err := os.MkdirAll(botOrcaDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	initialTools := `{"servers":[{"name":"tazuna","url":"https://tazuna.u-kt.com/mcp","credential":"keep-secret-token"}]}`
+	if err := os.WriteFile(filepath.Join(botOrcaDir, "bot-tools.json"), []byte(initialTools), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write projects/dashboard/settings.md ("毎時17分") and projects/dashboard/hourly.md.
+	projCfgDir := filepath.Join(h.configRepo, "projects", "dashboard")
+	if err := os.MkdirAll(projCfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projCfgDir, "settings.md"), []byte("# タスク管理\n| 毎時の処理 | id | 毎時17分 | Haiku | hourly-run |\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projCfgDir, "hourly.md"), []byte("# タスク管理固有の毎日の処理\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	proj, err := h.svc.ProjectCreate(ctx, service.CreateProjectParams{
+		Name:             "dashboard",
+		Title:            "タスク管理",
+		ConfigRepo:       "u-ichi/projects-core-config",
+		ConfigProjectDir: "projects/dashboard",
+		ConfigRepoDir:    h.configRepo,
+		BotName:          "coordinator",
+		CoordinatorAgent: "pi",
+		DefaultRepo:      "tazuna",
+		Instructions:     "# 指示\n",
+		SHA:              "1111111",
+		EnsureHourly:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proj.HourlyAutomationID == "" {
+		t.Fatalf("expected hourly_automation_id to be populated, got %+v", proj)
+	}
+
+	// 1. Verify bot-tools.json preserved tazuna credential and added orca-projects + publicar_u-kt_com + publicar_clinial_co_jp.
+	toolsRaw, err := os.ReadFile(filepath.Join(botOrcaDir, "bot-tools.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"keep-secret-token"`, `"orca-projects"`, `"publicar_u-kt_com"`, `"publicar_clinial_co_jp"`} {
+		if !strings.Contains(string(toolsRaw), want) {
+			t.Fatalf("bot-tools.json missing %s:\n%s", want, string(toolsRaw))
+		}
+	}
+
+	// 2. Verify EnsureHourlyAutomation idempotency (updates existing automation instead of creating a duplicate) and settings.md minute=17.
+	ensRes, err := h.svc.EnsureHourlyAutomation(ctx, service.EnsureHourlyParams{Project: "dashboard"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ensRes.Action != "updated" || ensRes.Trigger != "17 * * * *" || !ensRes.LookAroundOff {
+		t.Fatalf("unexpected EnsureHourlyAutomation result: %+v", ensRes)
+	}
+
+	// 3. Verify HourlyPrecheck behavior across non-05 JST unchanged, non-05 JST changed, 05 JST daily, and reflect failure.
+	// h.now is 2026-12-15 00:00 UTC = 09:00 JST (non-05 hour).
+	pre1, err := h.svc.HourlyPrecheck(ctx, service.HourlyPrecheckParams{Project: "dashboard", SkipFetch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pre1.ShouldRun || pre1.Reason != "no_action_needed" || pre1.Reflected {
+		t.Fatalf("expected skip on unchanged non-05 JST, got %+v", pre1)
+	}
+
+	// Changed instructions at 10:17 JST -> reflects in Go and still skips LLM startup!
+	if err := os.WriteFile(core2StateFile, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pre2, err := h.svc.HourlyPrecheck(ctx, service.HourlyPrecheckParams{Project: "dashboard", SkipFetch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pre2.ShouldRun || !pre2.Reflected || pre2.Reason != "no_action_needed" {
+		t.Fatalf("expected background reflect without LLM run, got %+v", pre2)
+	}
+
+	// Reflect failure -> wakes coordinator automation run (ShouldRun=true, Reason=reflect_error).
+	if err := os.WriteFile(core2StateFile, []byte("fail"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	preFail, err := h.svc.HourlyPrecheck(ctx, service.HourlyPrecheckParams{Project: "dashboard", SkipFetch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preFail.ShouldRun || preFail.Reason != "reflect_error" {
+		t.Fatalf("expected ShouldRun=true on reflect failure, got %+v", preFail)
+	}
+
+	// 05:17 JST (2026-12-15 20:17 UTC = 2026-12-16 05:17 JST) -> runs once per day!
+	if err := os.WriteFile(core2StateFile, []byte("unchanged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h.now = time.Date(2026, 12, 15, 20, 17, 0, 0, time.UTC)
+	preDaily1, err := h.svc.HourlyPrecheck(ctx, service.HourlyPrecheckParams{Project: "dashboard", SkipFetch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preDaily1.ShouldRun || preDaily1.Reason != "daily_05_jst" {
+		t.Fatalf("expected ShouldRun=true at 05:17 JST, got %+v", preDaily1)
+	}
+	// Second check in same 05:xx JST day -> skips duplicate daily run.
+	preDaily2, err := h.svc.HourlyPrecheck(ctx, service.HourlyPrecheckParams{Project: "dashboard", SkipFetch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preDaily2.ShouldRun {
+		t.Fatalf("expected second 05:xx JST check on same day to skip, got %+v", preDaily2)
+	}
+
+	// 4. Verify OpenTarget for thread URI (worktree activate) and project URI (bot chats open).
+	th, err := h.svc.ThreadStart(ctx, service.StartThreadParams{
+		Project: "dashboard",
+		Title:   "OpenTarget確認",
+		Prompt:  "確認",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openTh, err := h.svc.OpenTarget(ctx, service.OpenTargetParams{Target: th.URI})
+	if err != nil || openTh.Kind != "thread" || openTh.WorktreePath != th.WorktreePath {
+		t.Fatalf("OpenTarget(thread) failed: res=%+v err=%v", openTh, err)
+	}
+	openCoord, err := h.svc.OpenTarget(ctx, service.OpenTargetParams{Target: "orca://project/dashboard"})
+	if err != nil || openCoord.Kind != "coordinator" || openCoord.OrcaSessionID != "chat_home_coord" {
+		t.Fatalf("OpenTarget(coordinator) failed: res=%+v err=%v", openCoord, err)
 	}
 }

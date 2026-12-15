@@ -21,7 +21,9 @@ const usageText = `usage: orca-projects <command> [subcommand] [flags]
 
 commands:
   project create | list | get | update-settings
-  thread  start | current | list | read | message | rename | checklist | close
+  thread  start | current | list | read | message | rename | checklist | close | open
+  open    <orca_uri>
+  hourly  ensure | precheck | status
   wakeup  schedule | list | cancel
   mcp
   version`
@@ -138,6 +140,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		return runProject(ctx, args[1:], stdout)
 	case "thread":
 		return runThread(ctx, args[1:], stdout)
+	case "open":
+		return runThread(ctx, append([]string{"open"}, args[1:]...), stdout)
+	case "hourly":
+		return runHourly(ctx, args[1:], stdout)
 	case "wakeup":
 		return runWakeup(ctx, args[1:], stdout)
 	default:
@@ -200,7 +206,9 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 			threadModel, threadEffort                                string
 			inst, instFile, skillsSrc, sha                           string
 			mcpAdds, agentDefaultsRaw                                multiFlag
-			registerBotTools, asJSON                                 bool
+			registerBotTools, ensureHourly, disableHourly, asJSON    bool
+			hourlyMinuteVal                                          int
+			hasHourlyMinute                                          bool
 		)
 		fs.StringVar(&name, "project", "", "")
 		fs.StringVar(&name, "name", "", "")
@@ -222,6 +230,17 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 		fs.StringVar(&sha, "sha", "", "")
 		fs.Var(&mcpAdds, "mcp-add", "")
 		fs.BoolVar(&registerBotTools, "register-bot-tools", false, "")
+		fs.BoolVar(&ensureHourly, "ensure-hourly", false, "")
+		fs.BoolVar(&disableHourly, "disable-hourly", false, "")
+		fs.Func("hourly-minute", "", func(v string) error {
+			var parsed int
+			if _, sErr := fmt.Sscanf(strings.TrimSpace(v), "%d", &parsed); sErr != nil || parsed < 0 || parsed > 59 {
+				return fmt.Errorf("invalid --hourly-minute %q (expected 0..59)", v)
+			}
+			hourlyMinuteVal = parsed
+			hasHourlyMinute = true
+			return nil
+		})
 		fs.BoolVar(&asJSON, "json", false, "")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2, err
@@ -233,6 +252,18 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 		agentDefaults, err := parseAgentDefaultFlags(agentDefaultsRaw)
 		if err != nil {
 			return 2, err
+		}
+		var hourlyMinutePtr *int
+		if hasHourlyMinute {
+			hourlyMinutePtr = &hourlyMinuteVal
+		}
+		var hourlyEnabledPtr *bool
+		if disableHourly {
+			f := false
+			hourlyEnabledPtr = &f
+		} else if ensureHourly {
+			tr := true
+			hourlyEnabledPtr = &tr
 		}
 		var rec *store.ProjectRecord
 		if sub == "create" {
@@ -256,6 +287,9 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 				SHA:                 sha,
 				MCPServers:          specs,
 				RegisterBotTools:    registerBotTools,
+				HourlyMinute:        hourlyMinutePtr,
+				HourlyEnabled:       hourlyEnabledPtr,
+				EnsureHourly:        ensureHourly || disableHourly,
 			})
 		} else {
 			rec, err = svc.ProjectUpdateSettings(ctx, service.UpdateProjectParams{
@@ -278,6 +312,9 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 				SHA:                 sha,
 				MCPServers:          specs,
 				RegisterBotTools:    registerBotTools,
+				HourlyMinute:        hourlyMinutePtr,
+				HourlyEnabled:       hourlyEnabledPtr,
+				EnsureHourly:        ensureHourly || disableHourly,
 			})
 		}
 		if err != nil {
@@ -295,7 +332,7 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 
 func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error) {
 	if len(args) == 0 {
-		return 2, errors.New("usage: orca-projects thread {start|current|list|read|message|rename|checklist|close}")
+		return 2, errors.New("usage: orca-projects thread {start|current|list|read|message|rename|checklist|close|open}")
 	}
 	svc, err := openService()
 	if err != nil {
@@ -575,6 +612,32 @@ func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error
 		fmt.Fprintf(stdout, "%s\t%s\n", rec.URI, rec.State)
 		return 0, nil
 
+	case "open":
+		var project, target string
+		var asJSON bool
+		fs.StringVar(&project, "project", "", "")
+		fs.StringVar(&target, "thread", "", "")
+		fs.StringVar(&target, "uri", "", "")
+		fs.BoolVar(&asJSON, "json", false, "")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2, err
+		}
+		if target == "" && fs.NArg() == 1 {
+			target = fs.Arg(0)
+		}
+		res, err := svc.OpenTarget(ctx, service.OpenTargetParams{
+			Project: project,
+			Target:  target,
+		})
+		if err != nil {
+			return 1, err
+		}
+		if asJSON {
+			return 0, writeJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "%s\t%s\t%s\n", res.Kind, res.URI, res.WorktreePath)
+		return 0, nil
+
 	case "complete-close":
 		var project, thread string
 		var delayMS int
@@ -599,7 +662,125 @@ func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error
 		fmt.Fprintf(stdout, "%s\t%s\tworktree_removed=%t\n", rec.URI, rec.State, rec.WorktreeRemoved)
 		return 0, nil
 	default:
-		return 2, errors.New("usage: orca-projects thread {start|current|list|read|message|rename|checklist|close}")
+		return 2, errors.New("usage: orca-projects thread {start|current|list|read|message|rename|checklist|close|open}")
+	}
+}
+
+func runHourly(ctx context.Context, args []string, stdout io.Writer) (int, error) {
+	if len(args) == 0 {
+		return 2, errors.New("usage: orca-projects hourly {ensure|precheck|status}")
+	}
+	svc, err := openService()
+	if err != nil {
+		return 1, err
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("hourly "+sub, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	switch sub {
+	case "ensure":
+		var project string
+		var minuteVal int
+		var hasMinute, disable, asJSON bool
+		fs.StringVar(&project, "project", "", "")
+		fs.BoolVar(&disable, "disable", false, "")
+		fs.BoolVar(&asJSON, "json", false, "")
+		fs.Func("minute", "", func(v string) error {
+			var parsed int
+			if _, sErr := fmt.Sscanf(strings.TrimSpace(v), "%d", &parsed); sErr != nil || parsed < 0 || parsed > 59 {
+				return fmt.Errorf("invalid --minute %q (expected 0..59)", v)
+			}
+			minuteVal = parsed
+			hasMinute = true
+			return nil
+		})
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2, err
+		}
+		if project == "" && fs.NArg() == 1 {
+			project = fs.Arg(0)
+		}
+		var minPtr *int
+		if hasMinute {
+			minPtr = &minuteVal
+		}
+		en := !disable
+		res, err := svc.EnsureHourlyAutomation(ctx, service.EnsureHourlyParams{
+			Project: project,
+			Minute:  minPtr,
+			Enabled: &en,
+		})
+		if err != nil {
+			return 1, err
+		}
+		if asJSON {
+			return 0, writeJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", res.Project, res.Action, res.AutomationID, res.Trigger)
+		return 0, nil
+
+	case "precheck":
+		var project string
+		var forceDaily, skipFetch, asJSON bool
+		fs.StringVar(&project, "project", "", "")
+		fs.BoolVar(&forceDaily, "force-daily", false, "")
+		fs.BoolVar(&skipFetch, "skip-fetch", false, "")
+		fs.BoolVar(&asJSON, "json", false, "")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2, err
+		}
+		if project == "" && fs.NArg() == 1 {
+			project = fs.Arg(0)
+		}
+		res, err := svc.HourlyPrecheck(ctx, service.HourlyPrecheckParams{
+			Project:    project,
+			ForceDaily: forceDaily,
+			SkipFetch:  skipFetch,
+		})
+		if err != nil {
+			return 1, err
+		}
+		if asJSON {
+			_ = writeJSON(stdout, res)
+		} else {
+			fmt.Fprintf(stdout, "%s\tshould_run=%t\treason=%s\treflected=%t\n", res.Project, res.ShouldRun, res.Reason, res.Reflected)
+		}
+		if res.ShouldRun {
+			return 0, nil
+		}
+		// Orca automations skip LLM startup when --precheck exits non-zero.
+		return 1, nil
+
+	case "status":
+		var project string
+		fs.StringVar(&project, "project", "", "")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2, err
+		}
+		if project == "" && fs.NArg() == 1 {
+			project = fs.Arg(0)
+		}
+		proj, err := svc.Store.GetProject(project)
+		if err != nil {
+			return 1, err
+		}
+		var st *store.HourlyState
+		_ = svc.Store.WithLock(func() error {
+			s, _ := svc.Store.GetHourlyStateUnlocked(proj.Name)
+			st = s
+			return nil
+		})
+		return 0, writeJSON(stdout, map[string]any{
+			"project":              proj.Name,
+			"hourly_enabled":       proj.HourlyEnabled == nil || *proj.HourlyEnabled,
+			"hourly_minute":        proj.HourlyMinute,
+			"hourly_automation_id": proj.HourlyAutomationID,
+			"state":                st,
+		})
+
+	default:
+		return 2, errors.New("usage: orca-projects hourly {ensure|precheck|status}")
 	}
 }
 

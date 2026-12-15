@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 )
 
@@ -699,6 +700,270 @@ func (c *Client) BotToolsAdd(ctx context.Context, botName, toolName, target stri
 		args = append(args, "--bot", strings.TrimSpace(botName))
 	}
 	args = append(args, "--json")
+	out, err := c.run(ctx, args...)
+	if err != nil {
+		return err
+	}
+	_, err = unwrapEnvelope(out)
+	return err
+}
+
+func (c *Client) isRealMacAppBin() bool {
+	if strings.TrimSpace(os.Getenv("ORCA_SKIP_OS_OPEN")) == "1" {
+		return false
+	}
+	if c.Bin == "" {
+		return strings.TrimSpace(os.Getenv("ORCA_BIN")) == "" || strings.TrimSpace(os.Getenv("ORCA_BIN")) == DefaultMacAppOrcaBin
+	}
+	return c.Bin == DefaultMacAppOrcaBin
+}
+
+func (c *Client) OpenApp(ctx context.Context) error {
+	out, err := c.run(ctx, "open", "--json")
+	if err == nil {
+		_, err = unwrapEnvelope(out)
+	}
+	if runtime.GOOS == "darwin" && c.isRealMacAppBin() {
+		_ = exec.CommandContext(ctx, "open", "-a", "Orca").Run()
+	}
+	return err
+}
+
+func (c *Client) WorktreeActivate(ctx context.Context, worktreePath string) error {
+	wt := strings.TrimSpace(worktreePath)
+	if wt == "" {
+		return errors.New("empty worktree path for activate")
+	}
+	if !strings.Contains(wt, ":") || strings.HasPrefix(wt, "/") {
+		wt = "path:" + wt
+	}
+	out, err := c.run(ctx, "worktree", "activate", "--worktree", wt, "--json")
+	if err != nil {
+		return err
+	}
+	_, err = unwrapEnvelope(out)
+	return err
+}
+
+func (c *Client) BotChatOpen(ctx context.Context, botName, preferredChatID string, focus bool) (string, error) {
+	bot := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(botName), "bot:"))
+	if bot == "" {
+		return "", errors.New("empty bot name")
+	}
+	chatID, err := c.ResolveBotChatSessionID(ctx, bot, preferredChatID)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"bot", "chats", "open", chatID, "--bot", bot}
+	if focus {
+		args = append(args, "--focus")
+	}
+	args = append(args, "--json")
+	out, err := c.run(ctx, args...)
+	if err != nil {
+		return chatID, err
+	}
+	_, err = unwrapEnvelope(out)
+	return chatID, err
+}
+
+func (c *Client) BotLookAroundOff(ctx context.Context, botName string) error {
+	bot := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(botName), "bot:"))
+	if bot == "" {
+		return errors.New("empty bot name")
+	}
+	out, err := c.run(ctx, "bot", "look-around", "set", "--bot", bot, "--off", "--json")
+	if err != nil {
+		return err
+	}
+	_, err = unwrapEnvelope(out)
+	return err
+}
+
+type AutomationSpec struct {
+	Name      string
+	BotName   string
+	Trigger   string
+	Timezone  string
+	RunsIn    string
+	ResultsTo string
+	Precheck  string
+	Prompt    string
+	Enabled   bool
+}
+
+type AutomationInfo struct {
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Enabled  bool            `json:"enabled"`
+	BotName  string          `json:"bot_name,omitempty"`
+	BotID    string          `json:"bot_id,omitempty"`
+	Trigger  string          `json:"trigger,omitempty"`
+	Precheck string          `json:"precheck,omitempty"`
+	Prompt   string          `json:"prompt,omitempty"`
+	Raw      json.RawMessage `json:"raw,omitempty"`
+}
+
+func parseAutomationMap(m map[string]any) AutomationInfo {
+	rawBytes, _ := json.Marshal(m)
+	enabled := true
+	if b, ok := m["enabled"].(bool); ok {
+		enabled = b
+	}
+	botName := firstString(m, "botName")
+	botID := firstString(m, "botId")
+	if botSub := subMap(m, "bot"); botSub != nil {
+		if botName == "" {
+			botName = firstString(botSub, "name", "botName")
+		}
+		if botID == "" {
+			botID = firstString(botSub, "botId", "id")
+		}
+	} else if s, ok := m["bot"].(string); ok && strings.TrimSpace(s) != "" {
+		botName = strings.TrimSpace(s)
+	}
+	trig := firstString(m, "trigger", "schedule", "cron")
+	if trig == "" {
+		if schedSub := subMap(m, "schedule"); schedSub != nil {
+			trig = firstString(schedSub, "cron", "expression", "trigger", "rrule", "preset")
+		}
+	}
+	pre := firstString(m, "precheck", "precheckCommand")
+	if pre == "" {
+		if preSub := subMap(m, "precheck"); preSub != nil {
+			pre = firstString(preSub, "command", "cmd")
+		}
+	}
+	return AutomationInfo{
+		ID:       firstString(m, "id", "automationId"),
+		Name:     firstString(m, "name", "title"),
+		Enabled:  enabled,
+		BotName:  botName,
+		BotID:    botID,
+		Trigger:  trig,
+		Precheck: pre,
+		Prompt:   firstString(m, "prompt"),
+		Raw:      rawBytes,
+	}
+}
+
+func (c *Client) AutomationsList(ctx context.Context) ([]AutomationInfo, error) {
+	out, err := c.run(ctx, "automations", "list", "--json")
+	if err != nil {
+		return nil, err
+	}
+	res, err := unwrapEnvelope(out)
+	if err != nil {
+		return nil, err
+	}
+	items, _ := res["automations"].([]any)
+	if items == nil {
+		items, _ = res["items"].([]any)
+	}
+	var list []AutomationInfo
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		info := parseAutomationMap(m)
+		if info.ID != "" {
+			list = append(list, info)
+		}
+	}
+	return list, nil
+}
+
+func (c *Client) AutomationCreate(ctx context.Context, spec AutomationSpec) (string, error) {
+	if strings.TrimSpace(spec.Name) == "" {
+		return "", errors.New("automation name is required")
+	}
+	if strings.TrimSpace(spec.BotName) == "" {
+		return "", errors.New("automation bot name is required")
+	}
+	if strings.TrimSpace(spec.Trigger) == "" {
+		return "", errors.New("automation trigger is required")
+	}
+	if strings.TrimSpace(spec.Prompt) == "" {
+		return "", errors.New("automation prompt is required")
+	}
+	args := []string{
+		"automations", "create",
+		"--name", strings.TrimSpace(spec.Name),
+		"--bot", strings.TrimSpace(spec.BotName),
+		"--trigger", strings.TrimSpace(spec.Trigger),
+		"--prompt", spec.Prompt,
+	}
+	if strings.TrimSpace(spec.Timezone) != "" {
+		args = append(args, "--timezone", strings.TrimSpace(spec.Timezone))
+	}
+	if strings.TrimSpace(spec.RunsIn) != "" {
+		args = append(args, "--runs-in", strings.TrimSpace(spec.RunsIn))
+	}
+	if strings.TrimSpace(spec.ResultsTo) != "" {
+		args = append(args, "--results-to", strings.TrimSpace(spec.ResultsTo))
+	}
+	if strings.TrimSpace(spec.Precheck) != "" {
+		args = append(args, "--precheck", spec.Precheck)
+	}
+	if spec.Enabled {
+		args = append(args, "--enabled")
+	} else {
+		args = append(args, "--disabled")
+	}
+	args = append(args, "--json")
+
+	out, err := c.run(ctx, args...)
+	if err != nil {
+		return "", err
+	}
+	res, err := unwrapEnvelope(out)
+	if err != nil {
+		return "", err
+	}
+	id := firstString(res, "id", "automationId")
+	if id == "" {
+		if sub := subMap(res, "automation"); sub != nil {
+			id = firstString(sub, "id", "automationId")
+		}
+	}
+	return id, nil
+}
+
+func (c *Client) AutomationEdit(ctx context.Context, id string, spec AutomationSpec) error {
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		return errors.New("automation id is required")
+	}
+	args := []string{"automations", "edit", cleanID}
+	if strings.TrimSpace(spec.Name) != "" {
+		args = append(args, "--name", strings.TrimSpace(spec.Name))
+	}
+	if strings.TrimSpace(spec.Trigger) != "" {
+		args = append(args, "--trigger", strings.TrimSpace(spec.Trigger))
+	}
+	if strings.TrimSpace(spec.Timezone) != "" {
+		args = append(args, "--timezone", strings.TrimSpace(spec.Timezone))
+	}
+	if strings.TrimSpace(spec.RunsIn) != "" {
+		args = append(args, "--runs-in", strings.TrimSpace(spec.RunsIn))
+	}
+	if strings.TrimSpace(spec.ResultsTo) != "" {
+		args = append(args, "--results-to", strings.TrimSpace(spec.ResultsTo))
+	}
+	if spec.Precheck != "" {
+		args = append(args, "--precheck", spec.Precheck)
+	}
+	if strings.TrimSpace(spec.Prompt) != "" {
+		args = append(args, "--prompt", spec.Prompt)
+	}
+	if spec.Enabled {
+		args = append(args, "--enabled")
+	} else {
+		args = append(args, "--disabled")
+	}
+	args = append(args, "--json")
+
 	out, err := c.run(ctx, args...)
 	if err != nil {
 		return err

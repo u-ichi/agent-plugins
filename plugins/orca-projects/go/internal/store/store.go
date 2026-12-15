@@ -53,6 +53,9 @@ type ProjectRecord struct {
 	SkillsRoot          string                        `json:"skills_root"`
 	AppliedSHA          string                        `json:"applied_sha,omitempty"`
 	MCPServers          []MCPServerSpec               `json:"mcp_servers,omitempty"`
+	HourlyEnabled       *bool                         `json:"hourly_enabled,omitempty"`
+	HourlyMinute        *int                          `json:"hourly_minute,omitempty"`
+	HourlyAutomationID  string                        `json:"hourly_automation_id,omitempty"`
 	CreatedAt           string                        `json:"created_at"`
 	UpdatedAt           string                        `json:"updated_at"`
 }
@@ -116,7 +119,7 @@ type WakeupRecord struct {
 type WatchEvent struct {
 	Timestamp   string  `json:"timestamp"`
 	Project     string  `json:"project"`
-	Kind        string  `json:"kind"` // "thread_turn_completed", "thread_blocked", "wakeup_fired", "wakeup_failed"
+	Kind        string  `json:"kind"` // "thread_turn_completed", "thread_blocked", "wakeup_fired", "wakeup_failed", "hourly_reflected", "hourly_reflect_failed"
 	ThreadID    string  `json:"thread_id,omitempty"`
 	ThreadURI   string  `json:"thread_uri,omitempty"`
 	WakeupID    string  `json:"wakeup_id,omitempty"`
@@ -125,6 +128,15 @@ type WatchEvent struct {
 	LongTurn    bool    `json:"long_turn,omitempty"`
 	NotifiedBot string  `json:"notified_bot,omitempty"`
 	Summary     string  `json:"summary,omitempty"`
+}
+
+type HourlyState struct {
+	LastCheckedAt    string `json:"last_checked_at,omitempty"`
+	LastReflectedSHA string `json:"last_reflected_sha,omitempty"`
+	LastReflectError string `json:"last_reflect_error,omitempty"`
+	LastDailyDate    string `json:"last_daily_date,omitempty"`
+	LastRunReason    string `json:"last_run_reason,omitempty"`
+	UpdatedAt        string `json:"updated_at,omitempty"`
 }
 
 func ProjectURI(project string) string {
@@ -240,6 +252,40 @@ func (s *Store) ProjectDir(name string) string {
 
 func (s *Store) ProjectFile(name string) string {
 	return filepath.Join(s.ProjectDir(name), "project.json")
+}
+
+func (s *Store) HourlyStateFile(name string) string {
+	return filepath.Join(s.ProjectDir(name), "hourly-state.json")
+}
+
+func (s *Store) GetHourlyStateUnlocked(name string) (*HourlyState, error) {
+	slug, err := ValidateProjectSlug(name)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(s.HourlyStateFile(slug))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &HourlyState{}, nil
+		}
+		return nil, err
+	}
+	var st HourlyState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+func (s *Store) SaveHourlyStateUnlocked(name string, st *HourlyState) error {
+	slug, err := ValidateProjectSlug(name)
+	if err != nil {
+		return err
+	}
+	if st == nil {
+		st = &HourlyState{}
+	}
+	return writeJSONAtomic(s.HourlyStateFile(slug), st)
 }
 
 func (s *Store) InstructionsDir(name string) string {

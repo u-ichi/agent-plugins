@@ -32,6 +32,12 @@ orca-projects thread message --project dashboard --thread <threadId-or-URI> --me
 orca-projects thread rename --project dashboard --thread <threadId-or-URI> --title "Orca URI 対応" --status-prefix "[レビュー待ち]"
 orca-projects thread checklist --project dashboard --thread <threadId-or-URI> --items-json '[{"id":"1","title":"実装","status":"done"}]'
 orca-projects thread close --project dashboard --thread <threadId-or-URI>
+orca-projects open orca://project/dashboard/thread/<threadId>
+
+# 毎時の処理（skill「hourly-run」相当：Orca 自動化の登録と precheck ゲート）
+orca-projects hourly ensure --project dashboard
+orca-projects hourly precheck --project dashboard
+orca-projects hourly status --project dashboard
 
 # 指定時刻の再開予約（send_later / check_at 相当）
 orca-projects wakeup schedule --project dashboard --target coordinator --at 2026-12-15T10:00:00+09:00 --subject "CI 再確認" --message "PR の状態を確認する"
