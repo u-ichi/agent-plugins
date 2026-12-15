@@ -163,9 +163,10 @@ type ChecklistThreadParams struct {
 }
 
 type CloseThreadParams struct {
-	Project string
-	Thread  string
-	Unbind  bool
+	Project        string
+	Thread         string
+	Unbind         bool
+	RemoveWorktree bool
 }
 
 type ScheduleWakeupParams struct {
@@ -683,7 +684,7 @@ func syncBotSoulContext(botDir string, rec *store.ProjectRecord) error {
 
 func composeInitialThreadPrompt(proj *store.ProjectRecord, threadID, threadURI, rawPrompt string) string {
 	trimmed := strings.TrimSpace(rawPrompt)
-	if trimmed == "" || strings.Contains(trimmed, "<orca-project-thread>") {
+	if trimmed == "" || strings.HasPrefix(trimmed, "<orca-project-thread>\n") {
 		return rawPrompt
 	}
 	var hdr strings.Builder
@@ -838,9 +839,26 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 		if projectsRoot == "" {
 			projectsRoot = svc.ProjectsRoot
 		}
-		wtPath, wtName, branchName, err = svc.prepareIsolatedWorktree(ctx, projectsRoot, repoName, wtName, branchName, p.BaseBranch)
-		if err != nil {
-			return nil, err
+		repoDir := strings.TrimSpace(repoName)
+		if !filepath.IsAbs(repoDir) {
+			parts := strings.Split(repoDir, "/")
+			repoDir = filepath.Join(projectsRoot, parts[len(parts)-1])
+		}
+		if wtInfo, oErr := svc.Orca.WorktreeCreate(ctx, orcacli.WorktreeCreateOptions{
+			RepoPath:   repoDir,
+			Name:       wtName,
+			Branch:     branchName,
+			BaseBranch: p.BaseBranch,
+		}); oErr == nil && wtInfo.Path != "" {
+			wtPath = wtInfo.Path
+			if wtInfo.Branch != "" {
+				branchName = wtInfo.Branch
+			}
+		} else {
+			wtPath, wtName, branchName, err = svc.prepareIsolatedWorktree(ctx, projectsRoot, repoName, wtName, branchName, p.BaseBranch)
+			if err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		absWT, absErr := filepath.Abs(wtPath)
@@ -867,16 +885,34 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 	threadURI := store.ThreadURI(proj.Name, threadID)
 	launchPrompt := composeInitialThreadPrompt(proj, threadID, threadURI, p.Prompt)
 
+	surface := strings.TrimSpace(p.Surface)
 	if !p.NoLaunch {
+		trySurface := surface
+		if trySurface == "" {
+			trySurface = "chat"
+		}
 		launchRes, lErr := svc.Orca.AgentLaunch(ctx, orcacli.LaunchOptions{
 			Agent:        normAgent,
 			WorktreePath: wtPath,
 			Prompt:       launchPrompt,
 			Model:        p.Model,
 			Effort:       p.Effort,
-			Surface:      p.Surface,
+			Surface:      trySurface,
 			Focus:        p.Focus,
 		})
+		if lErr != nil && surface == "" {
+			launchRes, lErr = svc.Orca.AgentLaunch(ctx, orcacli.LaunchOptions{
+				Agent:        normAgent,
+				WorktreePath: wtPath,
+				Prompt:       launchPrompt,
+				Model:        p.Model,
+				Effort:       p.Effort,
+				Surface:      "",
+				Focus:        p.Focus,
+			})
+		} else if lErr == nil {
+			surface = trySurface
+		}
 		if lErr != nil {
 			return nil, lErr
 		}
@@ -888,6 +924,11 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 		}
 		if sessionID != "" {
 			_ = svc.Orca.ChatRename(ctx, sessionID, displayTitle)
+		} else if strings.HasPrefix(handle, "term_") {
+			_ = svc.Orca.TerminalRename(ctx, handle, displayTitle)
+		}
+		if wtPath != "" {
+			_ = svc.Orca.WorktreeSet(ctx, wtPath, displayTitle, "")
 		}
 	}
 
@@ -902,7 +943,7 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 		Agent:         normAgent,
 		Model:         strings.TrimSpace(p.Model),
 		Effort:        strings.TrimSpace(p.Effort),
-		Surface:       strings.TrimSpace(p.Surface),
+		Surface:       surface,
 		Repo:          repoName,
 		Branch:        branchName,
 		WorktreeName:  wtName,
@@ -1077,12 +1118,26 @@ func (svc *Service) ThreadMessage(ctx context.Context, p MessageThreadParams) (*
 	if p.ToCoordinator && !strings.Contains(body, rec.URI) {
 		body = fmt.Sprintf("送信元スレッド: %s (%s)\n\n%s", rec.DisplayTitle, rec.URI, body)
 	}
-	res, err := svc.Orca.SendMail(ctx, orcacli.MailOptions{
-		To:      to,
-		Subject: subject,
-		Body:    body,
-		Type:    mailType,
-	})
+	var res orcacli.MailResult
+	if !p.ToCoordinator && rec.OrcaSessionID != "" && !strings.HasPrefix(rec.OrcaHandle, "term_") {
+		if sendRes, sErr := svc.Orca.AgentSend(ctx, rec.OrcaSessionID, body); sErr == nil {
+			res = sendRes
+		} else {
+			res, err = svc.Orca.SendMail(ctx, orcacli.MailOptions{
+				To:      to,
+				Subject: subject,
+				Body:    body,
+				Type:    mailType,
+			})
+		}
+	} else {
+		res, err = svc.Orca.SendMail(ctx, orcacli.MailOptions{
+			To:      to,
+			Subject: subject,
+			Body:    body,
+			Type:    mailType,
+		})
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1094,6 +1149,7 @@ func (svc *Service) ThreadMessage(ctx context.Context, p MessageThreadParams) (*
 				return gErr
 			}
 			latest.State = "working"
+			latest.LastNotifiedState = ""
 			latest.TurnStartedAt = now
 			latest.UpdatedAt = now
 			if sErr := svc.Store.SaveThreadUnlocked(latest); sErr != nil {
@@ -1135,6 +1191,11 @@ func (svc *Service) ThreadRename(ctx context.Context, p RenameThreadParams) (*st
 	}
 	if updated.OrcaSessionID != "" {
 		_ = svc.Orca.ChatRename(ctx, updated.OrcaSessionID, updated.DisplayTitle)
+	} else if strings.HasPrefix(updated.OrcaHandle, "term_") {
+		_ = svc.Orca.TerminalRename(ctx, updated.OrcaHandle, updated.DisplayTitle)
+	}
+	if updated.WorktreePath != "" {
+		_ = svc.Orca.WorktreeSet(ctx, updated.WorktreePath, updated.DisplayTitle, "")
 	}
 	return updated, nil
 }
@@ -1198,6 +1259,14 @@ func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error
 		updated = rec
 		return nil
 	})
+	if err == nil && updated != nil && updated.WorktreePath != "" {
+		bg := context.Background()
+		if p.RemoveWorktree {
+			_ = svc.Orca.WorktreeRemove(bg, updated.WorktreePath, true, true)
+		} else {
+			_ = svc.Orca.WorktreeSet(bg, updated.WorktreePath, "", "completed")
+		}
+	}
 	return updated, err
 }
 
@@ -1362,6 +1431,18 @@ func (svc *Service) RunDaemonTick(ctx context.Context, opts TickOptions) (TickRe
 		var sendErr error
 		if targetErr != nil {
 			sendErr = targetErr
+		} else if w.TargetKind == "thread" && strings.HasPrefix(to, "orca_session_id:") {
+			if _, aErr := svc.Orca.AgentSend(ctx, to, w.Message); aErr == nil {
+				sendErr = nil
+			} else {
+				_, sendErr = svc.Orca.SendMail(ctx, orcacli.MailOptions{
+					To:      to,
+					Chat:    chat,
+					Subject: w.Subject,
+					Body:    w.Message,
+					Type:    "handoff",
+				})
+			}
 		} else {
 			_, sendErr = svc.Orca.SendMail(ctx, orcacli.MailOptions{
 				To:      to,

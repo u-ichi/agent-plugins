@@ -63,6 +63,19 @@ type MailResult struct {
 	Raw       json.RawMessage `json:"raw,omitempty"`
 }
 
+type WorktreeCreateOptions struct {
+	RepoPath   string
+	Name       string
+	Branch     string
+	BaseBranch string
+}
+
+type WorktreeInfo struct {
+	ID     string
+	Path   string
+	Branch string
+}
+
 type Client struct {
 	Bin         string
 	Environment string
@@ -252,6 +265,192 @@ func (c *Client) AgentLaunch(ctx context.Context, opts LaunchOptions) (LaunchRes
 	}, nil
 }
 
+func (c *Client) WorktreeCreate(ctx context.Context, opts WorktreeCreateOptions) (WorktreeInfo, error) {
+	repo := strings.TrimSpace(opts.RepoPath)
+	if repo == "" {
+		return WorktreeInfo{}, errors.New("empty repo path for worktree create")
+	}
+	if !strings.Contains(repo, ":") || strings.HasPrefix(repo, "/") {
+		repo = "path:" + repo
+	}
+	args := []string{"worktree", "create", "--repo", repo, "--name", strings.TrimSpace(opts.Name), "--no-parent"}
+	if strings.TrimSpace(opts.Branch) != "" {
+		args = append(args, "--branch", strings.TrimSpace(opts.Branch))
+	}
+	if strings.TrimSpace(opts.BaseBranch) != "" {
+		args = append(args, "--base-branch", strings.TrimSpace(opts.BaseBranch))
+	}
+	args = append(args, "--json")
+	out, err := c.run(ctx, args...)
+	if err != nil {
+		return WorktreeInfo{}, err
+	}
+	res, err := unwrapEnvelope(out)
+	if err != nil {
+		return WorktreeInfo{}, err
+	}
+	wtMap := subMap(res, "worktree")
+	if wtMap == nil {
+		wtMap = res
+	}
+	wtPath := firstString(wtMap, "path")
+	if wtPath == "" {
+		if gitMap := subMap(wtMap, "git"); gitMap != nil {
+			wtPath = firstString(gitMap, "path")
+		}
+	}
+	if wtPath == "" {
+		return WorktreeInfo{}, errors.New("orca worktree create returned no path")
+	}
+	branch := strings.TrimPrefix(firstString(wtMap, "branch"), "refs/heads/")
+	return WorktreeInfo{
+		ID:     firstString(wtMap, "id", "worktreeId"),
+		Path:   wtPath,
+		Branch: branch,
+	}, nil
+}
+
+func (c *Client) WorktreeSet(ctx context.Context, worktreePath, displayName, workspaceStatus string) error {
+	wt := strings.TrimSpace(worktreePath)
+	if wt == "" {
+		return errors.New("empty worktree path")
+	}
+	if !strings.Contains(wt, ":") || strings.HasPrefix(wt, "/") {
+		wt = "path:" + wt
+	}
+	args := []string{"worktree", "set", "--worktree", wt}
+	changed := false
+	if strings.TrimSpace(displayName) != "" {
+		args = append(args, "--display-name", strings.TrimSpace(displayName))
+		changed = true
+	}
+	if strings.TrimSpace(workspaceStatus) != "" {
+		args = append(args, "--workspace-status", strings.TrimSpace(workspaceStatus))
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	args = append(args, "--json")
+	out, err := c.run(ctx, args...)
+	if err != nil {
+		return err
+	}
+	_, err = unwrapEnvelope(out)
+	return err
+}
+
+func (c *Client) WorktreeRemove(ctx context.Context, worktreePath string, force, deleteBranch bool) error {
+	wt := strings.TrimSpace(worktreePath)
+	if wt == "" {
+		return errors.New("empty worktree path")
+	}
+	if !strings.Contains(wt, ":") || strings.HasPrefix(wt, "/") {
+		wt = "path:" + wt
+	}
+	args := []string{"worktree", "rm", "--worktree", wt}
+	if force {
+		args = append(args, "--force")
+	}
+	if deleteBranch {
+		args = append(args, "--delete-branch")
+	}
+	args = append(args, "--json")
+	out, err := c.run(ctx, args...)
+	if err != nil {
+		return err
+	}
+	_, err = unwrapEnvelope(out)
+	return err
+}
+
+func (c *Client) AgentSend(ctx context.Context, sessionID, text string) (MailResult, error) {
+	target := FormatSessionTarget(sessionID)
+	if target == "" {
+		return MailResult{}, errors.New("empty session ID for agent send")
+	}
+	out, err := c.run(ctx, "agent", "send", target, text, "--json")
+	if err != nil {
+		return MailResult{}, err
+	}
+	res, parseErr := unwrapEnvelope(out)
+	if parseErr != nil {
+		return MailResult{Raw: append(json.RawMessage(nil), bytes.TrimSpace(out)...)}, parseErr
+	}
+	if len(res) == 0 {
+		return MailResult{}, errors.New("orca agent send returned empty result")
+	}
+	msgID := firstString(res, "requestId", "messageId", "id", "message_id")
+	if msgID == "" {
+		if rcpt := subMap(res, "receipt"); rcpt != nil {
+			msgID = firstString(rcpt, "requestId", "messageId", "id")
+		}
+	}
+	return MailResult{
+		MessageID: msgID,
+		Raw:       append(json.RawMessage(nil), bytes.TrimSpace(out)...),
+	}, nil
+}
+
+func (c *Client) ResolveBotChatSessionID(ctx context.Context, botName, preferredChatID string) (string, error) {
+	bot := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(botName), "bot:"))
+	if bot == "" {
+		return "", errors.New("empty bot name")
+	}
+	if pref := strings.TrimSpace(preferredChatID); pref != "" && pref != "new" {
+		return StripSessionPrefix(pref), nil
+	}
+	out, err := c.run(ctx, "bot", "chats", "--bot", bot, "--json")
+	if err != nil {
+		return "", err
+	}
+	res, err := unwrapEnvelope(out)
+	if err != nil {
+		return "", err
+	}
+	chats, ok := res["chats"].([]any)
+	if !ok || len(chats) == 0 {
+		return "", fmt.Errorf("bot %q has no active chats", bot)
+	}
+	var fallbackID string
+	for _, item := range chats {
+		m, ok := item.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		if closed, _ := m["closed"].(bool); closed {
+			continue
+		}
+		cid := firstString(m, "id", "orcaSessionId", "sessionId")
+		if cid == "" {
+			continue
+		}
+		if home, _ := m["home"].(bool); home {
+			return StripSessionPrefix(cid), nil
+		}
+		if fallbackID == "" {
+			fallbackID = StripSessionPrefix(cid)
+		}
+	}
+	if fallbackID == "" {
+		return "", fmt.Errorf("bot %q has no open chat session", bot)
+	}
+	return fallbackID, nil
+}
+
+func (c *Client) TerminalRename(ctx context.Context, termHandle, title string) error {
+	h := strings.TrimSpace(termHandle)
+	if !strings.HasPrefix(h, "term_") {
+		return errors.New("not a terminal handle")
+	}
+	out, err := c.run(ctx, "terminal", "rename", "--terminal", h, "--title", title, "--json")
+	if err != nil {
+		return err
+	}
+	_, err = unwrapEnvelope(out)
+	return err
+}
+
 func (c *Client) ChatRename(ctx context.Context, sessionID, name string) error {
 	cleanID := StripSessionPrefix(sessionID)
 	if cleanID == "" {
@@ -309,10 +508,14 @@ func (c *Client) AgentShow(ctx context.Context, sessionID string) (*LiveAgent, e
 	if err != nil {
 		return nil, err
 	}
-	// Support either top-level agent fields or nested "agent" object.
+	// Support top-level agent fields, nested "agent" object, or "places" array from Orca 1.4+.
 	targetMap := res
 	if sub := subMap(res, "agent"); sub != nil {
 		targetMap = sub
+	} else if places, ok := res["places"].([]any); ok && len(places) > 0 {
+		if firstPlace, ok := places[0].(map[string]any); ok && firstPlace != nil {
+			targetMap = firstPlace
+		}
 	}
 	rawBytes, err := json.Marshal(targetMap)
 	if err != nil {
@@ -411,6 +614,21 @@ func (c *Client) SendMail(ctx context.Context, opts MailOptions) (MailResult, er
 
 	out, err := c.run(ctx, args...)
 	if err != nil {
+		// External daemons (such as orca-projectsd under LaunchAgent) have no ORCA_TERMINAL_HANDLE,
+		// so `orca orchestration send` fails with no_active_sender_terminal. Fall back to `orca agent send`
+		// against the bot's Home Chat session ID resolved via `orca bot chats`.
+		target := strings.TrimSpace(opts.To)
+		if strings.HasPrefix(target, "bot:") {
+			if chatSID, cErr := c.ResolveBotChatSessionID(ctx, strings.TrimPrefix(target, "bot:"), opts.Chat); cErr == nil && chatSID != "" {
+				text := opts.Body
+				if subject != "" && !strings.Contains(text, subject) {
+					text = fmt.Sprintf("【%s】\n%s", subject, text)
+				}
+				if sendRes, sErr := c.AgentSend(ctx, chatSID, text); sErr == nil {
+					return sendRes, nil
+				}
+			}
+		}
 		return MailResult{}, err
 	}
 	res, parseErr := unwrapEnvelope(out)

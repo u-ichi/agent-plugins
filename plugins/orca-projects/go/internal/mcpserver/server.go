@@ -506,10 +506,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 
 	case "thread_close":
 		var a struct {
-			Project  string `json:"project"`
-			Thread   string `json:"thread"`
-			ThreadID string `json:"thread_id"`
-			Unbind   bool   `json:"unbind"`
+			Project        string `json:"project"`
+			Thread         string `json:"thread"`
+			ThreadID       string `json:"thread_id"`
+			Unbind         bool   `json:"unbind"`
+			RemoveWorktree bool   `json:"remove_worktree"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
@@ -519,9 +520,10 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			th = a.ThreadID
 		}
 		return s.Svc.ThreadClose(service.CloseThreadParams{
-			Project: a.Project,
-			Thread:  th,
-			Unbind:  a.Unbind,
+			Project:        a.Project,
+			Thread:         th,
+			Unbind:         a.Unbind,
+			RemoveWorktree: a.RemoveWorktree,
 		})
 
 	case "schedule_wakeup":
@@ -734,11 +736,12 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "thread_close",
-			"description": "解決したスレッドを closed にし、必要に応じて作業ツリーの紐付けを解除する。",
+			"description": "解決したスレッドを closed にし、必要に応じて作業ツリーの紐付け解除や Orca ワークツリーの削除を行う。",
 			"inputSchema": objSchema(map[string]any{
-				"project": strProp("プロジェクト名（thread に URI を渡す場合は省略可）"),
-				"thread":  strProp("スレッド ID または orca://project/<project>/thread/<id>"),
-				"unbind":  boolProp("作業ツリーの紐付けも解除するか"),
+				"project":         strProp("プロジェクト名（thread に URI を渡す場合は省略可）"),
+				"thread":          strProp("スレッド ID または orca://project/<project>/thread/<id>"),
+				"unbind":          boolProp("作業ツリーの紐付けも解除するか"),
+				"remove_worktree": boolProp("Orca 管理の作業ツリーも削除するか（未マージの変更は破棄されるため不要になった作業ツリーにのみ指定）"),
 			}, "thread"),
 		},
 		{

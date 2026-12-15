@@ -458,18 +458,20 @@ func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error
 
 	case "close":
 		var project, thread string
-		var unbind, asJSON bool
+		var unbind, removeWorktree, asJSON bool
 		fs.StringVar(&project, "project", "", "")
 		fs.StringVar(&thread, "thread", "", "")
 		fs.BoolVar(&unbind, "unbind", false, "")
+		fs.BoolVar(&removeWorktree, "remove-worktree", false, "")
 		fs.BoolVar(&asJSON, "json", false, "")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2, err
 		}
 		rec, err := svc.ThreadClose(service.CloseThreadParams{
-			Project: project,
-			Thread:  thread,
-			Unbind:  unbind,
+			Project:        project,
+			Thread:         thread,
+			Unbind:         unbind,
+			RemoveWorktree: removeWorktree,
 		})
 		if err != nil {
 			return 1, err
