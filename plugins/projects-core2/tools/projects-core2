@@ -3,7 +3,13 @@
 # or a local build.
 release_repo="u-ichi/agent-plugins"
 
-here=$(cd "$(dirname "$0")" && pwd) || exit 1
+src=$0
+while [ -L "$src" ]; do
+  dir=$(cd -P "$(dirname "$src")" && pwd) || exit 1
+  src=$(readlink "$src") || exit 1
+  case $src in /*) ;; *) src="$dir/$src" ;; esac
+done
+here=$(cd -P "$(dirname "$src")" && pwd) || exit 1
 CLAUDE_PLUGIN_ROOT=$(cd "$here/.." && pwd) || exit 1
 export CLAUDE_PLUGIN_ROOT
 godir="$here/../go"

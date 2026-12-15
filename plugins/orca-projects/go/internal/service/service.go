@@ -913,6 +913,10 @@ func (svc *Service) compileRoleBundlesUnlocked(rec *store.ProjectRecord) (coordP
 	}
 	baseText := strings.TrimSpace(string(baseBytes))
 	potetoPath, potetoText := findPotetoModeSkill(rec.SkillsRoot)
+	pstackRoot := ""
+	if potetoPath != "" {
+		pstackRoot = filepath.Dir(filepath.Dir(filepath.Dir(potetoPath)))
+	}
 	defaultsSummary := formatProjectThreadDefaultsSummary(rec)
 
 	var coord strings.Builder
@@ -937,6 +941,10 @@ func (svc *Service) compileRoleBundlesUnlocked(rec *store.ProjectRecord) (coordP
 	fmt.Fprintf(&th, "# %s スレッド実行バンドル（事前結合済み）\n\n", rec.Name)
 	fmt.Fprintf(&th, "- 対象プロジェクト: `%s` (`%s`)\n", rec.Title, rec.URI)
 	fmt.Fprintf(&th, "- スキルディレクトリ: `%s`\n", rec.SkillsRoot)
+	if pstackRoot != "" {
+		fmt.Fprintf(&th, "- pstack パス: `%s`（各 playbook は `%s/skills/poteto-mode/playbooks/<名前>.md`、単独 skill は `%s/skills/<名前>/SKILL.md`、role 別モデル表は `%s/use-pstack/models.md`）\n", pstackRoot, pstackRoot, pstackRoot, rec.SkillsRoot)
+	}
+	th.WriteString("- 外部モデル委任（delegate）: `models.md` の `codex`・`gemini` role は `agent-host-exec delegate`（`CLAUDE_THREAD_KEY` には自分の `th_…` を指定）をこのスレッドからそのまま実行して動かす。作業一覧と同一モデルの調査サブエージェントは各エージェント標準のツールを使う。\n")
 	th.WriteString("- 高速実行規約: このバンドルにはプロジェクト指示（`current.md`）、`thread-rules/SKILL.md`、`orca-thread.md`、`use-pstack/SKILL.md`、および `poteto-mode/SKILL.md` が Go によって事前結合されています。これらの個別ファイルの再 Read や `find ~/.claude/plugins` のシェル実行は行わず、作業内容に合う playbook（または `figure-it-out`）のみ必要に応じて Read して直ちに作業を進めてください。\n")
 	th.WriteString("- 画面シンプル化規約: `AGENTS.md` にある使う手順の事前宣言は Orca のスレッドでは行わず、チャット画面への途中発話や最終返信に「まず skill『…』を読みます」「skill『…』に沿って確認します」といった内部 skill 名・playbook 名・原則名・ルールファイル読み取りの途中実況を一切出力しないでください。必要な確認やツール実行は黙って進め、作業結果と結論だけを簡潔に出力してください。自分の `thread_uri` はこのバンドル先頭または `orca-projects` MCP の `thread_current`（引数 `cwd`）で取得し、`tazuna` MCP が使える環境では `put_thread_state` にその `thread_uri` を渡して状態を同期してください。\n\n")
 	th.WriteString(baseText)
@@ -1033,6 +1041,11 @@ func (svc *Service) writeThreadInstanceBundle(proj *store.ProjectRecord, threadI
 	fmt.Fprintf(&out, "- thread_uri: `%s`\n", threadURI)
 	fmt.Fprintf(&out, "- thread_title: `%s`\n", cleanTitle)
 	fmt.Fprintf(&out, "- skills_root: `%s`\n", proj.SkillsRoot)
+	claudeProjName := strings.TrimSpace(proj.Title)
+	if claudeProjName == "" {
+		claudeProjName = proj.Name
+	}
+	fmt.Fprintf(&out, "- delegate 実行: `agent-host-exec delegate` をこのスレッドからそのまま実行できます（`CLAUDE_PROJECT=%q`、`CLAUDE_THREAD=%q`、`CLAUDE_THREAD_KEY=%q` を指定）。\n", claudeProjName, cleanTitle, threadID)
 	out.WriteString("- 資料公開ルール: HTML 資料・一覧・調査結果・設計文書を作成または改訂するときは skill「html-artifact」に従い、標準 MCP で登録済みの `publicar_u-kt_com`（プロジェクト指示に `publicar.clinial.co.jp` の指定があるときは `publicar_clinial_co_jp`）を使って公開し、公開 URL を返信に添えてください。\n")
 	out.WriteString("- 応答ルール: 内部 skill 名・playbook 名・原則名やルールファイルを読み取る旨の途中実況はチャット画面に出力せず、作業結果と結論だけを簡潔に出力してください。\n\n")
 	out.WriteString(strings.TrimSpace(threadBundleContent))
