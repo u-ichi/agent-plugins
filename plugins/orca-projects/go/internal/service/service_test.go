@@ -155,6 +155,16 @@ elif args[:2] == ["orchestration", "send"]:
     print(json.dumps({"ok": True, "result": {"id": mid}}))
 elif args[:3] == ["bot", "tools", "add"]:
     print(json.dumps({"ok": True, "result": {"added": True}}))
+elif args[:2] == ["agent", "models"]:
+    ag = args[args.index("--agent") + 1] if "--agent" in args else "codex"
+    defaults = {
+        "claude": "claude-opus-5-5",
+        "codex": "gpt-6.3-astra",
+        "antigravity": "gemini-4-neon",
+        "pi": "openai-codex/gpt-6-astra",
+    }
+    mid = defaults.get(ag, "default-model")
+    print(json.dumps({"ok": True, "result": {"agent": ag, "models": [{"id": mid, "isDefault": True}]}}))
 else:
     print(json.dumps({"ok": True, "result": {}}))
 `, orcaState, orcaLog)
@@ -325,14 +335,32 @@ func TestFourAgentsCoordinatorAndThreads(t *testing.T) {
 		if wtStatus != "" {
 			t.Fatalf("worktree %s is dirty after ThreadStart:\n%s", th.WorktreePath, wtStatus)
 		}
-		// Subdirectory lookup resolves the project binding.
+		// Subdirectory lookup resolves the per-thread bundle binding and ThreadCurrent reverse lookup.
 		subDir := filepath.Join(th.WorktreePath, "src", "nested")
 		if err := os.MkdirAll(subDir, 0755); err != nil {
 			t.Fatal(err)
 		}
+		wantInst := h.svc.Store.ThreadInstanceBundleFile("dashboard", th.ID)
 		wb, err := binding.Lookup(h.storeRoot, subDir)
-		if err != nil || wb == nil || wb.Project != "dashboard" || wb.InstructionsPath != h.svc.Store.ThreadBundleFile("dashboard") {
-			t.Fatalf("subdirectory binding lookup failed: wb=%+v err=%v", wb, err)
+		if err != nil || wb == nil || wb.Project != "dashboard" || wb.InstructionsPath != wantInst {
+			t.Fatalf("subdirectory binding lookup failed: wb=%+v wantInst=%s err=%v", wb, wantInst, err)
+		}
+		curRes, err := h.svc.ThreadCurrent(service.CurrentThreadParams{CWD: subDir, IncludeInstructions: true})
+		if err != nil || curRes.ThreadURI != th.URI || !strings.Contains(curRes.Instructions, th.URI) {
+			t.Fatalf("ThreadCurrent reverse lookup failed: res=%+v err=%v", curRes, err)
+		}
+	}
+
+	// Verify launched prompts never expose <orca-project-thread> XML headers in chat bubbles.
+	for _, row := range h.readLogs(t) {
+		rawArgs, _ := row["args"].([]any)
+		for idx := 0; idx+1 < len(rawArgs); idx++ {
+			if rawArgs[idx] == "--prompt" {
+				pText, _ := rawArgs[idx+1].(string)
+				if strings.Contains(pText, "<orca-project-thread>") || pText != "テストを実行する" {
+					t.Fatalf("expected clean prompt without XML header, got %q", pText)
+				}
+			}
 		}
 	}
 
@@ -367,6 +395,81 @@ func TestFourAgentsCoordinatorAndThreads(t *testing.T) {
 	gotInst, err := os.ReadFile(botBind.InstructionsPath)
 	if err != nil || !strings.Contains(string(gotInst), strings.TrimSpace(v2Text)) || !strings.Contains(string(gotInst), "# Coordinator Rules") {
 		t.Fatalf("updated compiled bundle mismatch: %q (err=%v)", string(gotInst), err)
+	}
+	activeThreads, err := h.svc.ThreadList(ctx, "dashboard", false, false)
+	if err != nil || len(activeThreads) != 4 {
+		t.Fatalf("expected 4 active threads, got %d err=%v", len(activeThreads), err)
+	}
+	for _, th := range activeThreads {
+		perThreadBytes, rErr := os.ReadFile(h.svc.Store.ThreadInstanceBundleFile("dashboard", th.ID))
+		if rErr != nil || !strings.Contains(string(perThreadBytes), strings.TrimSpace(v2Text)) || !strings.Contains(string(perThreadBytes), th.URI) {
+			t.Fatalf("expected refreshed per-thread bundle for %s, err=%v", th.ID, rErr)
+		}
+	}
+}
+
+func TestProjectDefaultModelEffortAndAgentDefaults(t *testing.T) {
+	h := setupHarness(t)
+	ctx := context.Background()
+
+	_, err := h.svc.ProjectCreate(ctx, service.CreateProjectParams{
+		Name:                "dashboard",
+		Title:               "タスク管理",
+		BotName:             "coordinator",
+		CoordinatorAgent:    "codex",
+		DefaultThreadAgent:  "codex",
+		DefaultThreadModel:  "gpt-6.3-astra",
+		DefaultThreadEffort: "high",
+		AgentDefaults: map[string]store.AgentLaunchDefault{
+			"claude": {Model: "claude-opus-5-5", Effort: "medium"},
+			"agy":    {Effort: "high"}, // Model omitted -> auto-resolved via DefaultModelForAgent
+			"pi":     {Model: "openai-codex/gpt-6-astra", Effort: "medium"},
+		},
+		DefaultRepo:  "tazuna",
+		Instructions: "# 指示\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	thDefault, err := h.svc.ThreadStart(ctx, service.StartThreadParams{
+		Project: "dashboard",
+		Title:   "既定Codexスレッド",
+		Prompt:  "確認する",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thDefault.Agent != "codex" || thDefault.Model != "gpt-6.3-astra" || thDefault.Effort != "high" {
+		t.Fatalf("unexpected default codex model/effort: %+v", thDefault)
+	}
+
+	thAgy, err := h.svc.ThreadStart(ctx, service.StartThreadParams{
+		Project: "dashboard",
+		Title:   "Agy標準effort補完",
+		Agent:   "agy",
+		Prompt:  "確認する",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thAgy.Agent != "antigravity" || thAgy.Model != "gemini-4-neon" || thAgy.Effort != "high" {
+		t.Fatalf("expected auto-filled default model gemini-4-neon with effort high, got %+v", thAgy)
+	}
+
+	thOverride, err := h.svc.ThreadStart(ctx, service.StartThreadParams{
+		Project: "dashboard",
+		Title:   "個別モデル上書き",
+		Agent:   "claude",
+		Model:   "claude-sonnet-5-5",
+		Effort:  "low",
+		Prompt:  "確認する",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thOverride.Model != "claude-sonnet-5-5" || thOverride.Effort != "low" {
+		t.Fatalf("expected explicit override, got %+v", thOverride)
 	}
 }
 

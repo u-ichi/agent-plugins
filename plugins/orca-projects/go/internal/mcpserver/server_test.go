@@ -37,17 +37,18 @@ func TestMCPServerLineAndContentLength(t *testing.T) {
 	lineIn.WriteString(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}` + "\n")
 	lineIn.WriteString(`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n")
 	lineIn.WriteString(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n")
-	lineIn.WriteString(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_create","arguments":{"project":"dashboard","title":"タスク管理","coordinator_agent":"pi","default_thread_agent":"agy"}}}` + "\n")
+	lineIn.WriteString(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_create","arguments":{"project":"dashboard","title":"タスク管理","coordinator_agent":"pi","default_thread_agent":"agy","agent_defaults":{"agy":{"model":"gemini-4-neon","effort":"high"}}}}}` + "\n")
 	wtDir := filepath.Join(tmp, "wt-agy")
 	lineIn.WriteString(fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"thread_start","arguments":{"project":"dashboard","title":"MCP スレッド","agent":"agy","worktree_path":%q,"prompt":"調査する"}}}`, wtDir) + "\n")
+	lineIn.WriteString(fmt.Sprintf(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"thread_current","arguments":{"cwd":%q}}}`, wtDir) + "\n")
 
 	var lineOut bytes.Buffer
 	if err := srv.Serve(context.Background(), &lineIn, &lineOut); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(lineOut.String()), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("expected 4 JSON-RPC responses, got %d:\n%s", len(lines), lineOut.String())
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 JSON-RPC responses, got %d:\n%s", len(lines), lineOut.String())
 	}
 
 	var toolsResp struct {
@@ -60,8 +61,8 @@ func TestMCPServerLineAndContentLength(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &toolsResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(toolsResp.Result.Tools) != 14 {
-		t.Fatalf("expected 14 MCP tools, got %d", len(toolsResp.Result.Tools))
+	if len(toolsResp.Result.Tools) != 15 {
+		t.Fatalf("expected 15 MCP tools, got %d", len(toolsResp.Result.Tools))
 	}
 
 	var threadResp struct {
@@ -73,8 +74,11 @@ func TestMCPServerLineAndContentLength(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[3]), &threadResp); err != nil {
 		t.Fatal(err)
 	}
-	if threadResp.Result.IsError || threadResp.Result.StructuredContent.Agent != "antigravity" {
+	if threadResp.Result.IsError || threadResp.Result.StructuredContent.Agent != "antigravity" || threadResp.Result.StructuredContent.Model != "gemini-4-neon" || threadResp.Result.StructuredContent.Effort != "high" {
 		t.Fatalf("unexpected thread_start MCP response: %s", lines[3])
+	}
+	if !strings.Contains(lines[4], threadResp.Result.StructuredContent.URI) {
+		t.Fatalf("expected thread_current to return thread URI %s, got %s", threadResp.Result.StructuredContent.URI, lines[4])
 	}
 
 	// 2. Test Content-Length framing (LSP/legacy MCP stdio framing).

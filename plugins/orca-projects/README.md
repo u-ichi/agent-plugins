@@ -19,12 +19,13 @@
 ## 主なコマンド
 
 ```sh
-# プロジェクト登録と設定更新（projects-core2 reflect からも呼ばれる）
-orca-projects project create --project dashboard --title "タスク管理" --config-repo u-ichi/projects-core-config --config-project-dir projects/dashboard --bot coordinator --coordinator-agent claude --default-thread-agent codex --default-repo tazuna
+# プロジェクト登録と設定更新（標準 model / effort と 4 エージェント別既定値も設定可能）
+orca-projects project create --project dashboard --title "タスク管理" --config-repo u-ichi/projects-core-config --config-project-dir projects/dashboard --bot dashboard --coordinator-agent codex --default-thread-agent codex --default-thread-model gpt-6.3-astra --default-thread-effort high --agent-default codex=gpt-6.3-astra:high --agent-default claude=claude-opus-5-5:medium --agent-default antigravity=gemini-4-neon:high --agent-default pi=openai-codex/gpt-6-astra:high --default-repo projects-core-config
 orca-projects project update-settings --project dashboard --instructions-file /path/to/next.md --config-repo-dir /path/to/projects-core-config --sha 1234abc
 
-# スレッド起動・状態更新・連絡（claude / codex / agy / pi 対応）
+# スレッド起動・現在スレッド逆引き・状態更新・連絡（claude / codex / agy / pi 対応）
 orca-projects thread start --project dashboard --title "Orca URI 対応" --repo tazuna --agent pi --prompt "仕様を確認して実装する"
+orca-projects thread current --cwd "$PWD" --json
 orca-projects thread list --project dashboard --json
 orca-projects thread read --project dashboard --thread <threadId-or-URI> --json
 orca-projects thread message --project dashboard --thread <threadId-or-URI> --message "CI 結果を確認してください"

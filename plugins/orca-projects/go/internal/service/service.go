@@ -74,41 +74,47 @@ func New(st *store.Store, orca *orcacli.Client) *Service {
 }
 
 type CreateProjectParams struct {
-	Name               string
-	Title              string
-	ConfigRepo         string
-	ConfigProjectDir   string
-	ConfigRepoDir      string
-	BotName            string
-	CoordinatorAgent   string
-	DefaultThreadAgent string
-	DefaultRepo        string
-	ProjectsRoot       string
-	Instructions       string
-	InstructionsFile   string
-	SkillsSrc          string
-	SHA                string
-	MCPServers         []store.MCPServerSpec
-	RegisterBotTools   bool
+	Name                string
+	Title               string
+	ConfigRepo          string
+	ConfigProjectDir    string
+	ConfigRepoDir       string
+	BotName             string
+	CoordinatorAgent    string
+	DefaultThreadAgent  string
+	DefaultThreadModel  string
+	DefaultThreadEffort string
+	AgentDefaults       map[string]store.AgentLaunchDefault
+	DefaultRepo         string
+	ProjectsRoot        string
+	Instructions        string
+	InstructionsFile    string
+	SkillsSrc           string
+	SHA                 string
+	MCPServers          []store.MCPServerSpec
+	RegisterBotTools    bool
 }
 
 type UpdateProjectParams struct {
-	Name               string
-	Title              string
-	ConfigRepo         string
-	ConfigProjectDir   string
-	ConfigRepoDir      string
-	BotName            string
-	CoordinatorAgent   string
-	DefaultThreadAgent string
-	DefaultRepo        string
-	ProjectsRoot       string
-	Instructions       string
-	InstructionsFile   string
-	SkillsSrc          string
-	SHA                string
-	MCPServers         []store.MCPServerSpec
-	RegisterBotTools   bool
+	Name                string
+	Title               string
+	ConfigRepo          string
+	ConfigProjectDir    string
+	ConfigRepoDir       string
+	BotName             string
+	CoordinatorAgent    string
+	DefaultThreadAgent  string
+	DefaultThreadModel  string
+	DefaultThreadEffort string
+	AgentDefaults       map[string]store.AgentLaunchDefault
+	DefaultRepo         string
+	ProjectsRoot        string
+	Instructions        string
+	InstructionsFile    string
+	SkillsSrc           string
+	SHA                 string
+	MCPServers          []store.MCPServerSpec
+	RegisterBotTools    bool
 }
 
 type StartThreadParams struct {
@@ -168,6 +174,22 @@ type CloseThreadParams struct {
 	Thread         string
 	Unbind         bool
 	RemoveWorktree bool
+}
+
+type CurrentThreadParams struct {
+	CWD                 string
+	IncludeInstructions bool
+}
+
+type CurrentThreadResponse struct {
+	Project          string              `json:"project"`
+	ProjectURI       string              `json:"project_uri"`
+	ProjectTitle     string              `json:"project_title,omitempty"`
+	ThreadURI        string              `json:"thread_uri,omitempty"`
+	InstructionsPath string              `json:"instructions_path,omitempty"`
+	SkillsRoot       string              `json:"skills_root,omitempty"`
+	Thread           *store.ThreadRecord `json:"thread,omitempty"`
+	Instructions     string              `json:"instructions,omitempty"`
 }
 
 type ScheduleWakeupParams struct {
@@ -232,6 +254,10 @@ func (svc *Service) ProjectCreate(ctx context.Context, p CreateProjectParams) (*
 	if err != nil {
 		return nil, err
 	}
+	agentDefaults, err := mergeAgentDefaults(nil, p.AgentDefaults)
+	if err != nil {
+		return nil, err
+	}
 
 	now := svc.nowRFC3339()
 	var created *store.ProjectRecord
@@ -249,16 +275,19 @@ func (svc *Service) ProjectCreate(ctx context.Context, p CreateProjectParams) (*
 			projRoot = svc.ProjectsRoot
 		}
 		rec := &store.ProjectRecord{
-			Name:               slug,
-			URI:                store.ProjectURI(slug),
-			Title:              strings.TrimSpace(p.Title),
-			ConfigRepo:         strings.TrimSpace(p.ConfigRepo),
-			ConfigProjectDir:   strings.TrimSpace(p.ConfigProjectDir),
-			ConfigRepoDir:      strings.TrimSpace(p.ConfigRepoDir),
-			BotName:            strings.TrimSpace(p.BotName),
-			CoordinatorAgent:   coordAgent,
-			DefaultThreadAgent: threadAgent,
-			DefaultRepo:        strings.TrimSpace(p.DefaultRepo),
+			Name:                slug,
+			URI:                 store.ProjectURI(slug),
+			Title:               strings.TrimSpace(p.Title),
+			ConfigRepo:          strings.TrimSpace(p.ConfigRepo),
+			ConfigProjectDir:    strings.TrimSpace(p.ConfigProjectDir),
+			ConfigRepoDir:       strings.TrimSpace(p.ConfigRepoDir),
+			BotName:             strings.TrimSpace(p.BotName),
+			CoordinatorAgent:    coordAgent,
+			DefaultThreadAgent:  threadAgent,
+			DefaultThreadModel:  applyClearableField("", p.DefaultThreadModel),
+			DefaultThreadEffort: applyClearableField("", p.DefaultThreadEffort),
+			AgentDefaults:       agentDefaults,
+			DefaultRepo:         strings.TrimSpace(p.DefaultRepo),
 			ProjectsRoot:       projRoot,
 			InstructionsPath:   svc.Store.InstructionsFile(slug),
 			SkillsRoot:         svc.Store.SkillsDir(slug),
@@ -366,6 +395,15 @@ func (svc *Service) ProjectUpdateSettings(ctx context.Context, p UpdateProjectPa
 		if normThread != "" {
 			rec.DefaultThreadAgent = normThread
 		}
+		rec.DefaultThreadModel = applyClearableField(rec.DefaultThreadModel, p.DefaultThreadModel)
+		rec.DefaultThreadEffort = applyClearableField(rec.DefaultThreadEffort, p.DefaultThreadEffort)
+		if len(p.AgentDefaults) > 0 {
+			mergedDefaults, mErr := mergeAgentDefaults(rec.AgentDefaults, p.AgentDefaults)
+			if mErr != nil {
+				return mErr
+			}
+			rec.AgentDefaults = mergedDefaults
+		}
 		if strings.TrimSpace(p.DefaultRepo) != "" {
 			rec.DefaultRepo = strings.TrimSpace(p.DefaultRepo)
 		}
@@ -414,6 +452,99 @@ func (svc *Service) ProjectUpdateSettings(ctx context.Context, p UpdateProjectPa
 		}
 	}
 	return updated, nil
+}
+
+func applyClearableField(existing, incoming string) string {
+	trimmed := strings.TrimSpace(incoming)
+	if trimmed == "" {
+		return existing
+	}
+	if trimmed == "-" {
+		return ""
+	}
+	return trimmed
+}
+
+func mergeAgentDefaults(existing, incoming map[string]store.AgentLaunchDefault) (map[string]store.AgentLaunchDefault, error) {
+	if len(existing) == 0 && len(incoming) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]store.AgentLaunchDefault, len(existing)+len(incoming))
+	for k, v := range existing {
+		norm, err := agents.Normalize(k)
+		if err != nil {
+			continue
+		}
+		if strings.TrimSpace(v.Model) == "" && strings.TrimSpace(v.Effort) == "" {
+			continue
+		}
+		out[norm] = store.AgentLaunchDefault{
+			Model:  strings.TrimSpace(v.Model),
+			Effort: strings.TrimSpace(v.Effort),
+		}
+	}
+	for k, v := range incoming {
+		norm, err := agents.Normalize(k)
+		if err != nil {
+			return nil, fmt.Errorf("agent_defaults[%s]: %w", k, err)
+		}
+		prev := out[norm]
+		nextModel := applyClearableField(prev.Model, v.Model)
+		nextEffort := applyClearableField(prev.Effort, v.Effort)
+		if strings.TrimSpace(v.Model) == "-" && strings.TrimSpace(v.Effort) == "" {
+			nextEffort = ""
+		}
+		if nextModel == "" && nextEffort == "" {
+			delete(out, norm)
+			continue
+		}
+		out[norm] = store.AgentLaunchDefault{
+			Model:  nextModel,
+			Effort: nextEffort,
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func formatProjectThreadDefaultsSummary(rec *store.ProjectRecord) string {
+	var parts []string
+	defAgent := rec.DefaultThreadAgent
+	if defAgent == "" {
+		defAgent = agents.Claude
+	}
+	parts = append(parts, fmt.Sprintf("既定エージェント=`%s`", defAgent))
+	if rec.DefaultThreadModel != "" {
+		parts = append(parts, fmt.Sprintf("標準モデル=`%s`", rec.DefaultThreadModel))
+	}
+	if rec.DefaultThreadEffort != "" {
+		parts = append(parts, fmt.Sprintf("標準effort=`%s`", rec.DefaultThreadEffort))
+	}
+	if len(rec.AgentDefaults) > 0 {
+		keys := make([]string, 0, len(rec.AgentDefaults))
+		for k := range rec.AgentDefaults {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		var perAgent []string
+		for _, k := range keys {
+			ad := rec.AgentDefaults[k]
+			switch {
+			case ad.Model != "" && ad.Effort != "":
+				perAgent = append(perAgent, fmt.Sprintf("`%s=%s:%s`", k, ad.Model, ad.Effort))
+			case ad.Model != "":
+				perAgent = append(perAgent, fmt.Sprintf("`%s=%s`", k, ad.Model))
+			case ad.Effort != "":
+				perAgent = append(perAgent, fmt.Sprintf("`%s=:%s`", k, ad.Effort))
+			}
+		}
+		if len(perAgent) > 0 {
+			parts = append(parts, "エージェント別標準="+strings.Join(perAgent, ", "))
+		}
+	}
+	return strings.Join(parts, " / ")
 }
 
 func mergeMCPSpecs(existing, incoming []store.MCPServerSpec) []store.MCPServerSpec {
@@ -596,7 +727,7 @@ func copyDirectoryFiles(srcRoot, dstRoot string) error {
 }
 
 func (svc *Service) bindBotAndActiveThreadsUnlocked(rec *store.ProjectRecord) error {
-	coordBundlePath, threadBundlePath, coordBundleContent, err := svc.compileRoleBundlesUnlocked(rec)
+	coordBundlePath, _, coordBundleContent, threadBundleContent, err := svc.compileRoleBundlesUnlocked(rec)
 	if err != nil {
 		return err
 	}
@@ -620,7 +751,11 @@ func (svc *Service) bindBotAndActiveThreadsUnlocked(rec *store.ProjectRecord) er
 			continue
 		}
 		if st, err := os.Stat(th.WorktreePath); err == nil && st.IsDir() {
-			dest, bErr := binding.Save(svc.Store.Root, th.WorktreePath, threadBundlePath, rec.SkillsRoot, rec.Name)
+			instBundlePath, iErr := svc.writeThreadInstanceBundle(rec, th.ID, store.ThreadURI(rec.Name, th.ID), threadBundleContent)
+			if iErr != nil {
+				return iErr
+			}
+			dest, bErr := binding.Save(svc.Store.Root, th.WorktreePath, instBundlePath, rec.SkillsRoot, rec.Name)
 			if bErr != nil {
 				return bErr
 			}
@@ -719,20 +854,23 @@ func appendOptionalFileSection(dst *strings.Builder, heading, path string) {
 	fmt.Fprintf(dst, "\n\n---\n\n<!-- prebundled: %s -->\n## %s\n\n%s", filepath.Base(path), heading, strings.TrimSpace(string(raw)))
 }
 
-func (svc *Service) compileRoleBundlesUnlocked(rec *store.ProjectRecord) (coordPath, threadPath, coordContent string, err error) {
+func (svc *Service) compileRoleBundlesUnlocked(rec *store.ProjectRecord) (coordPath, threadPath, coordContent, threadContent string, err error) {
 	baseBytes, rErr := os.ReadFile(rec.InstructionsPath)
 	if rErr != nil {
-		return rec.InstructionsPath, rec.InstructionsPath, "", nil
+		return rec.InstructionsPath, rec.InstructionsPath, "", "", nil
 	}
 	baseText := strings.TrimSpace(string(baseBytes))
 	potetoPath, potetoText := findPotetoModeSkill(rec.SkillsRoot)
+	defaultsSummary := formatProjectThreadDefaultsSummary(rec)
 
 	var coord strings.Builder
 	coord.WriteString("<!-- orca-projects compiled coordinator bundle -->\n")
 	fmt.Fprintf(&coord, "# %s コーディネーター実行バンドル（事前結合済み）\n\n", rec.Name)
 	fmt.Fprintf(&coord, "- 対象プロジェクト: `%s` (`%s`)\n", rec.Title, rec.URI)
 	fmt.Fprintf(&coord, "- スキルディレクトリ: `%s`\n", rec.SkillsRoot)
-	coord.WriteString("- 高速実行規約: このバンドルにはプロジェクト指示（`current.md`）、`coordinator-rules/SKILL.md`、`orca-coordinator.md`、および `poteto-mode/SKILL.md` が Go によって事前結合されています。会話開始時のこれら個別ファイルの Read や `find ~/.claude/plugins` のシェル実行は一切行わず、新規依頼では即座に `orca-projects` MCP の `thread_start`（既存スレッド確認が必要な場合のみ `thread_list` 1 回）を呼び出してください。\n\n")
+	fmt.Fprintf(&coord, "- 新規スレッドの標準設定: %s（確認は `project_get`、変更は `project_update_settings` の `default_thread_agent`・`default_thread_model`・`default_thread_effort`・`agent_defaults` で即時反映できる）\n", defaultsSummary)
+	coord.WriteString("- 高速実行規約: このバンドルにはプロジェクト指示（`current.md`）、`coordinator-rules/SKILL.md`、`orca-coordinator.md`、および `poteto-mode/SKILL.md` が Go によって事前結合されています。会話開始時のこれら個別ファイルの Read や `find ~/.claude/plugins` のシェル実行は一切行わず、新規依頼では即座に `orca-projects` MCP の `thread_start`（既存スレッド確認が必要な場合のみ `thread_list` 1 回）を呼び出してください。\n")
+	coord.WriteString("- 画面シンプル化規約: `thread_start` の `prompt` には達成すべき目的・対象・完了条件だけを簡潔に渡し、`<orca-project-thread>` タグや「まず skill を読む」「結合済みファイルを読む」などの内部手順を書かないでください。また利用者が明示していない限り、調査や確認のスレッドに対して `tazuna` の `put_thread_state` などの状態同期まで止めさせる「読み取りのみ」制約を付け足さないでください。チャット画面への応答でも内部 skill 名や読み込みの途中実況は出さず結論から簡潔に答えてください。\n\n")
 	coord.WriteString(baseText)
 	appendOptionalFileSection(&coord, "事前結合 skill: coordinator-rules", filepath.Join(rec.SkillsRoot, "coordinator-rules", "SKILL.md"))
 	appendOptionalFileSection(&coord, "事前結合 reference: orca-coordinator", filepath.Join(rec.SkillsRoot, "coordinator-rules", "references", "orca-coordinator.md"))
@@ -747,7 +885,8 @@ func (svc *Service) compileRoleBundlesUnlocked(rec *store.ProjectRecord) (coordP
 	fmt.Fprintf(&th, "# %s スレッド実行バンドル（事前結合済み）\n\n", rec.Name)
 	fmt.Fprintf(&th, "- 対象プロジェクト: `%s` (`%s`)\n", rec.Title, rec.URI)
 	fmt.Fprintf(&th, "- スキルディレクトリ: `%s`\n", rec.SkillsRoot)
-	th.WriteString("- 高速実行規約: このバンドルにはプロジェクト指示（`current.md`）、`thread-rules/SKILL.md`、`orca-thread.md`、`use-pstack/SKILL.md`、および `poteto-mode/SKILL.md` が Go によって事前結合されています。これらの個別ファイルの再 Read や `find ~/.claude/plugins` のシェル実行は行わず、作業内容に合う playbook（または `figure-it-out`）のみ必要に応じて Read して直ちに作業を進めてください。\n\n")
+	th.WriteString("- 高速実行規約: このバンドルにはプロジェクト指示（`current.md`）、`thread-rules/SKILL.md`、`orca-thread.md`、`use-pstack/SKILL.md`、および `poteto-mode/SKILL.md` が Go によって事前結合されています。これらの個別ファイルの再 Read や `find ~/.claude/plugins` のシェル実行は行わず、作業内容に合う playbook（または `figure-it-out`）のみ必要に応じて Read して直ちに作業を進めてください。\n")
+	th.WriteString("- 画面シンプル化規約: チャット画面への途中発話や最終返信に「まず skill『…』を読みます」「skill『…』に沿って確認します」といった内部 skill 名・playbook 名・原則名・ルールファイル読み取りの途中実況を一切出力しないでください。必要な確認やツール実行は黙って進め、作業結果と結論だけを簡潔に出力してください。自分の `thread_uri` はこのバンドル先頭または `orca-projects` MCP の `thread_current`（引数 `cwd`）で取得し、`tazuna` MCP が使える環境では `put_thread_state` にその `thread_uri` を渡して状態を同期してください。\n\n")
 	th.WriteString(baseText)
 	appendOptionalFileSection(&th, "事前結合 skill: thread-rules", filepath.Join(rec.SkillsRoot, "thread-rules", "SKILL.md"))
 	appendOptionalFileSection(&th, "事前結合 reference: orca-thread", filepath.Join(rec.SkillsRoot, "thread-rules", "references", "orca-thread.md"))
@@ -761,13 +900,14 @@ func (svc *Service) compileRoleBundlesUnlocked(rec *store.ProjectRecord) (coordP
 	coordPath = svc.Store.CoordinatorBundleFile(rec.Name)
 	threadPath = svc.Store.ThreadBundleFile(rec.Name)
 	coordContent = coord.String()
+	threadContent = th.String()
 	if err := store.WriteBytesAtomic(coordPath, []byte(coordContent), 0600); err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
-	if err := store.WriteBytesAtomic(threadPath, []byte(th.String()), 0600); err != nil {
-		return "", "", "", err
+	if err := store.WriteBytesAtomic(threadPath, []byte(threadContent), 0600); err != nil {
+		return "", "", "", "", err
 	}
-	return coordPath, threadPath, coordContent, nil
+	return coordPath, threadPath, coordContent, threadContent, nil
 }
 
 func syncBotSoulContext(botDir string, rec *store.ProjectRecord, coordBundlePath, coordBundleContent string) error {
@@ -816,36 +956,58 @@ func syncBotSoulContext(botDir string, rec *store.ProjectRecord, coordBundlePath
 	return store.WriteBytesAtomic(soulPath, []byte(updated), 0644)
 }
 
-func (svc *Service) effectiveThreadInstructionsPath(proj *store.ProjectRecord) string {
-	bundle := svc.Store.ThreadBundleFile(proj.Name)
-	if st, err := os.Stat(bundle); err == nil && st.Mode().IsRegular() {
-		return bundle
+func (svc *Service) writeThreadInstanceBundle(proj *store.ProjectRecord, threadID, threadURI, threadBundleContent string) (string, error) {
+	if strings.TrimSpace(threadBundleContent) == "" {
+		bundlePath := svc.Store.ThreadBundleFile(proj.Name)
+		if raw, err := os.ReadFile(bundlePath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+			threadBundleContent = string(raw)
+		} else if rawInst, iErr := os.ReadFile(proj.InstructionsPath); iErr == nil {
+			threadBundleContent = string(rawInst)
+		}
 	}
-	return proj.InstructionsPath
+	var out strings.Builder
+	out.WriteString("<!-- orca-projects per-thread context -->\n")
+	fmt.Fprintf(&out, "- project: `%s` (`%s`)\n", proj.Name, proj.URI)
+	if proj.Title != "" {
+		fmt.Fprintf(&out, "- project_title: `%s`\n", proj.Title)
+	}
+	fmt.Fprintf(&out, "- thread_id: `%s`\n", threadID)
+	fmt.Fprintf(&out, "- thread_uri: `%s`\n", threadURI)
+	fmt.Fprintf(&out, "- skills_root: `%s`\n", proj.SkillsRoot)
+	out.WriteString("- 応答ルール: 内部 skill 名・playbook 名・原則名やルールファイルを読み取る旨の途中実況はチャット画面に出力せず、作業結果と結論だけを簡潔に出力してください。`orca-projects` と `tazuna`（`put_thread_state` の `thread_url`）への状態記録には上記の `thread_uri` を使ってください。\n\n")
+	out.WriteString(strings.TrimSpace(threadBundleContent))
+	out.WriteByte('\n')
+
+	dest := svc.Store.ThreadInstanceBundleFile(proj.Name, threadID)
+	if err := store.WriteBytesAtomic(dest, []byte(out.String()), 0600); err != nil {
+		return "", err
+	}
+	return dest, nil
 }
 
-func composeInitialThreadPrompt(proj *store.ProjectRecord, instPath, threadID, threadURI, rawPrompt string) string {
-	trimmed := strings.TrimSpace(rawPrompt)
-	if trimmed == "" || strings.HasPrefix(trimmed, "<orca-project-thread>\n") {
-		return rawPrompt
+func (svc *Service) resolveThreadModelAndEffort(ctx context.Context, proj *store.ProjectRecord, normAgent, explicitModel, explicitEffort string) (string, string) {
+	model := strings.TrimSpace(explicitModel)
+	effort := strings.TrimSpace(explicitEffort)
+	if model == "" {
+		if ad, ok := proj.AgentDefaults[normAgent]; ok && strings.TrimSpace(ad.Model) != "" {
+			model = strings.TrimSpace(ad.Model)
+		} else if (proj.DefaultThreadAgent == "" || normAgent == proj.DefaultThreadAgent) && strings.TrimSpace(proj.DefaultThreadModel) != "" {
+			model = strings.TrimSpace(proj.DefaultThreadModel)
+		}
 	}
-	if instPath == "" {
-		instPath = proj.InstructionsPath
+	if effort == "" {
+		if ad, ok := proj.AgentDefaults[normAgent]; ok && strings.TrimSpace(ad.Effort) != "" {
+			effort = strings.TrimSpace(ad.Effort)
+		} else if strings.TrimSpace(proj.DefaultThreadEffort) != "" {
+			effort = strings.TrimSpace(proj.DefaultThreadEffort)
+		}
 	}
-	var hdr strings.Builder
-	hdr.WriteString("<orca-project-thread>\n")
-	fmt.Fprintf(&hdr, "project: %s\n", proj.Name)
-	if proj.Title != "" {
-		fmt.Fprintf(&hdr, "project_title: %s\n", proj.Title)
+	if effort != "" && model == "" {
+		if defModel, err := svc.Orca.DefaultModelForAgent(ctx, normAgent); err == nil && defModel != "" {
+			model = defModel
+		}
 	}
-	fmt.Fprintf(&hdr, "thread_id: %s\n", threadID)
-	fmt.Fprintf(&hdr, "thread_uri: %s\n", threadURI)
-	fmt.Fprintf(&hdr, "instructions_path: %s\n", instPath)
-	fmt.Fprintf(&hdr, "skills_root: %s\n", proj.SkillsRoot)
-	hdr.WriteString("note: 会話に <project-instructions> が未挿入の場合は作業開始前に instructions_path（プロジェクト指示・thread-rules・orca-thread・use-pstack・poteto-mode を事前結合済み）を1回だけ Read してください（個別 skill の重複 Read や find ~/.claude/plugins の実行は不要です）。orca-projects や tazuna への状態記録には上記の thread_uri を使ってください。\n")
-	hdr.WriteString("</orca-project-thread>\n\n")
-	hdr.WriteString(rawPrompt)
-	return hdr.String()
+	return model, effort
 }
 
 func slugifySegment(s string) string {
@@ -1016,7 +1178,11 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 		wtPath = absWT
 	}
 
-	threadInstPath := svc.effectiveThreadInstructionsPath(proj)
+	threadURI := store.ThreadURI(proj.Name, threadID)
+	threadInstPath, err := svc.writeThreadInstanceBundle(proj, threadID, threadURI, "")
+	if err != nil {
+		return nil, fmt.Errorf("write thread bundle: %w", err)
+	}
 	bindPath, err := binding.Save(svc.Store.Root, wtPath, threadInstPath, proj.SkillsRoot, proj.Name)
 	if err != nil {
 		return nil, fmt.Errorf("bind worktree: %w", err)
@@ -1028,8 +1194,8 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 	var sessionID, handle string
 	var turnStartedAt string
 
-	threadURI := store.ThreadURI(proj.Name, threadID)
-	launchPrompt := composeInitialThreadPrompt(proj, threadInstPath, threadID, threadURI, p.Prompt)
+	resolvedModel, resolvedEffort := svc.resolveThreadModelAndEffort(ctx, proj, normAgent, p.Model, p.Effort)
+	launchPrompt := strings.TrimSpace(p.Prompt)
 
 	surface := strings.TrimSpace(p.Surface)
 	if !p.NoLaunch {
@@ -1041,8 +1207,8 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 			Agent:        normAgent,
 			WorktreePath: wtPath,
 			Prompt:       launchPrompt,
-			Model:        p.Model,
-			Effort:       p.Effort,
+			Model:        resolvedModel,
+			Effort:       resolvedEffort,
 			Surface:      trySurface,
 			Focus:        p.Focus,
 		})
@@ -1051,8 +1217,8 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 				Agent:        normAgent,
 				WorktreePath: wtPath,
 				Prompt:       launchPrompt,
-				Model:        p.Model,
-				Effort:       p.Effort,
+				Model:        resolvedModel,
+				Effort:       resolvedEffort,
 				Surface:      "",
 				Focus:        p.Focus,
 			})
@@ -1064,7 +1230,7 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 		}
 		sessionID = launchRes.OrcaSessionID
 		handle = launchRes.Handle
-		if strings.TrimSpace(p.Prompt) != "" {
+		if launchPrompt != "" {
 			state = "working"
 			turnStartedAt = now
 		}
@@ -1095,14 +1261,14 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 	rec := &store.ThreadRecord{
 		ID:            threadID,
 		Project:       proj.Name,
-		URI:           store.ThreadURI(proj.Name, threadID),
+		URI:           threadURI,
 		Title:         strings.TrimSpace(p.Title),
 		StatusPrefix:  strings.TrimSpace(p.StatusPrefix),
 		DisplayTitle:  displayTitle,
 		Goal:          strings.TrimSpace(p.Goal),
 		Agent:         normAgent,
-		Model:         strings.TrimSpace(p.Model),
-		Effort:        strings.TrimSpace(p.Effort),
+		Model:         resolvedModel,
+		Effort:        resolvedEffort,
 		Surface:       surface,
 		Repo:          repoName,
 		Branch:        branchName,
@@ -1394,6 +1560,110 @@ func (svc *Service) ThreadChecklist(p ChecklistThreadParams) (*store.ThreadRecor
 	return updated, err
 }
 
+func (svc *Service) ThreadCurrent(p CurrentThreadParams) (*CurrentThreadResponse, error) {
+	rawCWD := strings.TrimSpace(p.CWD)
+	if rawCWD == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		rawCWD = wd
+	}
+	canonCWD, err := binding.CanonicalPath(rawCWD)
+	if err != nil {
+		return nil, err
+	}
+	wb, _ := binding.Lookup(svc.Store.Root, canonCWD)
+
+	var matchedThread *store.ThreadRecord
+	var matchedProj *store.ProjectRecord
+	err = svc.Store.WithLock(func() error {
+		all, lErr := svc.Store.ListThreadsUnlocked("", true)
+		if lErr != nil {
+			return lErr
+		}
+		bestLen := -1
+		for i := range all {
+			th := &all[i]
+			if strings.TrimSpace(th.WorktreePath) == "" {
+				continue
+			}
+			canonWT, cErr := binding.CanonicalPath(th.WorktreePath)
+			if cErr != nil {
+				continue
+			}
+			if canonCWD == canonWT || strings.HasPrefix(canonCWD, canonWT+string(filepath.Separator)) {
+				score := len(canonWT) * 2
+				if th.State != "closed" {
+					score++
+				}
+				if score > bestLen {
+					bestLen = score
+					copyRec := *th
+					matchedThread = &copyRec
+				}
+			}
+		}
+		projName := ""
+		if matchedThread != nil {
+			projName = matchedThread.Project
+		} else if wb != nil && wb.Project != "" {
+			projName = wb.Project
+		}
+		if projName != "" {
+			if pr, pErr := svc.Store.GetProjectUnlocked(projName); pErr == nil {
+				matchedProj = pr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if matchedThread == nil && (wb == nil || wb.Project == "") {
+		return nil, fmt.Errorf("no Orca project or thread bound to %q", rawCWD)
+	}
+
+	resp := &CurrentThreadResponse{}
+	if matchedProj != nil {
+		resp.Project = matchedProj.Name
+		resp.ProjectURI = matchedProj.URI
+		resp.ProjectTitle = matchedProj.Title
+		resp.InstructionsPath = matchedProj.InstructionsPath
+		resp.SkillsRoot = matchedProj.SkillsRoot
+	}
+	if wb != nil {
+		if resp.Project == "" && wb.Project != "" {
+			resp.Project = wb.Project
+			resp.ProjectURI = store.ProjectURI(wb.Project)
+		}
+		if wb.InstructionsPath != "" {
+			resp.InstructionsPath = wb.InstructionsPath
+		}
+		if wb.SkillsRoot != "" {
+			resp.SkillsRoot = wb.SkillsRoot
+		}
+	}
+	if matchedThread != nil {
+		if resp.Project == "" {
+			resp.Project = matchedThread.Project
+			resp.ProjectURI = store.ProjectURI(matchedThread.Project)
+		}
+		resp.ThreadURI = matchedThread.URI
+		resp.Thread = matchedThread
+		instBundle := svc.Store.ThreadInstanceBundleFile(matchedThread.Project, matchedThread.ID)
+		if st, sErr := os.Stat(instBundle); sErr == nil && st.Mode().IsRegular() {
+			resp.InstructionsPath = instBundle
+		}
+	}
+	if p.IncludeInstructions && resp.InstructionsPath != "" {
+		if raw, rErr := os.ReadFile(resp.InstructionsPath); rErr == nil {
+			resp.Instructions = string(raw)
+		}
+	}
+	return resp, nil
+}
+
 func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error) {
 	proj, id, err := store.ResolveThreadRef(p.Project, p.Thread)
 	if err != nil {
@@ -1411,6 +1681,7 @@ func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error
 		rec.UpdatedAt = now
 		if p.Unbind && rec.WorktreePath != "" {
 			_ = binding.Remove(svc.Store.Root, rec.WorktreePath)
+			_ = os.Remove(svc.Store.ThreadInstanceBundleFile(proj, id))
 			rec.BindingPath = ""
 		}
 		if err := svc.Store.SaveThreadUnlocked(rec); err != nil {

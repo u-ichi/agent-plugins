@@ -57,4 +57,47 @@ func TestCLIUpdateSettingsCompatibleWithProjectsCore2Reflect(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(storeRoot, "projects", "dashboard", "skills", "thread-rules", "SKILL.md")); err != nil {
 		t.Fatalf("expected synced thread-rules skill: %v", err)
 	}
+
+	// Verify CLI --default-thread-model, --default-thread-effort, --agent-default, and thread current.
+	out.Reset()
+	code, err = run(context.Background(), []string{
+		"project", "update-settings",
+		"--project", "dashboard",
+		"--default-thread-agent", "codex",
+		"--default-thread-model", "gpt-6.3-astra",
+		"--default-thread-effort", "high",
+		"--agent-default", "pi=openai-codex/gpt-6-astra:medium",
+		"--agent-default", "agy=gemini-4-neon:high",
+	}, strings.NewReader(""), &out)
+	if err != nil || code != 0 {
+		t.Fatalf("CLI agent-default update exit=%d err=%v out=%s", code, err, out.String())
+	}
+	getOut.Reset()
+	code, err = run(context.Background(), []string{"project", "get", "--project", "dashboard", "--json"}, strings.NewReader(""), &getOut)
+	if err != nil || code != 0 {
+		t.Fatalf("project get after defaults exit=%d err=%v", code, err)
+	}
+	for _, want := range []string{`"default_thread_model": "gpt-6.3-astra"`, `"default_thread_effort": "high"`, `"openai-codex/gpt-6-astra"`, `"gemini-4-neon"`} {
+		if !strings.Contains(getOut.String(), want) {
+			t.Fatalf("expected %s in project get JSON:\n%s", want, getOut.String())
+		}
+	}
+
+	wtDir := filepath.Join(tmp, "wt-cur")
+	out.Reset()
+	code, err = run(context.Background(), []string{
+		"thread", "start",
+		"--project", "dashboard",
+		"--title", "CLI現在スレッド逆引き",
+		"--worktree-path", wtDir,
+		"--no-launch",
+	}, strings.NewReader(""), &out)
+	if err != nil || code != 0 {
+		t.Fatalf("thread start --no-launch exit=%d err=%v out=%s", code, err, out.String())
+	}
+	var curOut bytes.Buffer
+	code, err = run(context.Background(), []string{"thread", "current", "--cwd", wtDir, "--json"}, strings.NewReader(""), &curOut)
+	if err != nil || code != 0 || !strings.Contains(curOut.String(), "orca://project/dashboard/thread/") {
+		t.Fatalf("thread current failed: exit=%d err=%v out=%s", code, err, curOut.String())
+	}
 }

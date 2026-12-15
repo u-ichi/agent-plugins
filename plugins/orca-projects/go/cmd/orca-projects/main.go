@@ -20,7 +20,7 @@ const usageText = `usage: orca-projects <command> [subcommand] [flags]
 
 commands:
   project create | list | get | update-settings
-  thread  start | list | read | message | rename | checklist | close
+  thread  start | current | list | read | message | rename | checklist | close
   wakeup  schedule | list | cancel
   mcp
   version`
@@ -52,6 +52,48 @@ func parseMCPFlags(items []string) ([]store.MCPServerSpec, error) {
 			Name:   strings.TrimSpace(raw[:idx]),
 			Target: strings.TrimSpace(raw[idx+1:]),
 		})
+	}
+	return out, nil
+}
+
+func isKnownEffortToken(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "-", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseAgentDefaultFlags(items []string) (map[string]store.AgentLaunchDefault, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]store.AgentLaunchDefault, len(items))
+	for _, raw := range items {
+		idx := strings.IndexByte(raw, '=')
+		if idx <= 0 || idx == len(raw)-1 {
+			return nil, fmt.Errorf("invalid --agent-default %q (expected <agent>=<model>[:<effort>] or <agent>=-)", raw)
+		}
+		agentKey := strings.TrimSpace(raw[:idx])
+		rhs := strings.TrimSpace(raw[idx+1:])
+		if rhs == "-" {
+			out[agentKey] = store.AgentLaunchDefault{Model: "-", Effort: "-"}
+			continue
+		}
+		model := rhs
+		effort := ""
+		if colon := strings.LastIndexByte(rhs, ':'); colon >= 0 {
+			candEffort := strings.TrimSpace(rhs[colon+1:])
+			if isKnownEffortToken(candEffort) {
+				model = strings.TrimSpace(rhs[:colon])
+				effort = candEffort
+			}
+		}
+		out[agentKey] = store.AgentLaunchDefault{
+			Model:  model,
+			Effort: effort,
+		}
 	}
 	return out, nil
 }
@@ -154,8 +196,9 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 		var (
 			name, title, configRepo, configProjectDir, configRepoDir string
 			botName, coordAgent, threadAgent, defaultRepo, projRoot  string
+			threadModel, threadEffort                                string
 			inst, instFile, skillsSrc, sha                           string
-			mcpAdds                                                  multiFlag
+			mcpAdds, agentDefaultsRaw                                multiFlag
 			registerBotTools, asJSON                                 bool
 		)
 		fs.StringVar(&name, "project", "", "")
@@ -167,6 +210,9 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 		fs.StringVar(&botName, "bot", "", "")
 		fs.StringVar(&coordAgent, "coordinator-agent", "", "")
 		fs.StringVar(&threadAgent, "default-thread-agent", "", "")
+		fs.StringVar(&threadModel, "default-thread-model", "", "")
+		fs.StringVar(&threadEffort, "default-thread-effort", "", "")
+		fs.Var(&agentDefaultsRaw, "agent-default", "")
 		fs.StringVar(&defaultRepo, "default-repo", "", "")
 		fs.StringVar(&projRoot, "projects-root", "", "")
 		fs.StringVar(&inst, "instructions", "", "")
@@ -183,44 +229,54 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 		if err != nil {
 			return 2, err
 		}
+		agentDefaults, err := parseAgentDefaultFlags(agentDefaultsRaw)
+		if err != nil {
+			return 2, err
+		}
 		var rec *store.ProjectRecord
 		if sub == "create" {
 			rec, err = svc.ProjectCreate(ctx, service.CreateProjectParams{
-				Name:               name,
-				Title:              title,
-				ConfigRepo:         configRepo,
-				ConfigProjectDir:   configProjectDir,
-				ConfigRepoDir:      configRepoDir,
-				BotName:            botName,
-				CoordinatorAgent:   coordAgent,
-				DefaultThreadAgent: threadAgent,
-				DefaultRepo:        defaultRepo,
-				ProjectsRoot:       projRoot,
-				Instructions:       inst,
-				InstructionsFile:   instFile,
-				SkillsSrc:          skillsSrc,
-				SHA:                sha,
-				MCPServers:         specs,
-				RegisterBotTools:   registerBotTools,
+				Name:                name,
+				Title:               title,
+				ConfigRepo:          configRepo,
+				ConfigProjectDir:    configProjectDir,
+				ConfigRepoDir:       configRepoDir,
+				BotName:             botName,
+				CoordinatorAgent:    coordAgent,
+				DefaultThreadAgent:  threadAgent,
+				DefaultThreadModel:  threadModel,
+				DefaultThreadEffort: threadEffort,
+				AgentDefaults:       agentDefaults,
+				DefaultRepo:         defaultRepo,
+				ProjectsRoot:        projRoot,
+				Instructions:        inst,
+				InstructionsFile:    instFile,
+				SkillsSrc:           skillsSrc,
+				SHA:                 sha,
+				MCPServers:          specs,
+				RegisterBotTools:    registerBotTools,
 			})
 		} else {
 			rec, err = svc.ProjectUpdateSettings(ctx, service.UpdateProjectParams{
-				Name:               name,
-				Title:              title,
-				ConfigRepo:         configRepo,
-				ConfigProjectDir:   configProjectDir,
-				ConfigRepoDir:      configRepoDir,
-				BotName:            botName,
-				CoordinatorAgent:   coordAgent,
-				DefaultThreadAgent: threadAgent,
-				DefaultRepo:        defaultRepo,
-				ProjectsRoot:       projRoot,
-				Instructions:       inst,
-				InstructionsFile:   instFile,
-				SkillsSrc:          skillsSrc,
-				SHA:                sha,
-				MCPServers:         specs,
-				RegisterBotTools:   registerBotTools,
+				Name:                name,
+				Title:               title,
+				ConfigRepo:          configRepo,
+				ConfigProjectDir:    configProjectDir,
+				ConfigRepoDir:       configRepoDir,
+				BotName:             botName,
+				CoordinatorAgent:    coordAgent,
+				DefaultThreadAgent:  threadAgent,
+				DefaultThreadModel:  threadModel,
+				DefaultThreadEffort: threadEffort,
+				AgentDefaults:       agentDefaults,
+				DefaultRepo:         defaultRepo,
+				ProjectsRoot:        projRoot,
+				Instructions:        inst,
+				InstructionsFile:    instFile,
+				SkillsSrc:           skillsSrc,
+				SHA:                 sha,
+				MCPServers:          specs,
+				RegisterBotTools:    registerBotTools,
 			})
 		}
 		if err != nil {
@@ -238,7 +294,7 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 
 func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error) {
 	if len(args) == 0 {
-		return 2, errors.New("usage: orca-projects thread {start|list|read|message|rename|checklist|close}")
+		return 2, errors.New("usage: orca-projects thread {start|current|list|read|message|rename|checklist|close}")
 	}
 	svc, err := openService()
 	if err != nil {
@@ -313,6 +369,28 @@ func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error
 		}
 		fmt.Fprintf(stdout, "%s\t%s\tagent=%s\tworktree=%s\n", rec.ID, rec.URI, rec.Agent, rec.WorktreePath)
 		return 0, nil
+
+	case "current":
+		var cwd string
+		var includeInst, asJSON bool
+		fs.StringVar(&cwd, "cwd", "", "")
+		fs.BoolVar(&includeInst, "include-instructions", false, "")
+		fs.BoolVar(&asJSON, "json", false, "")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2, err
+		}
+		if cwd == "" && fs.NArg() == 1 {
+			cwd = fs.Arg(0)
+		}
+		res, err := svc.ThreadCurrent(service.CurrentThreadParams{
+			CWD:                 cwd,
+			IncludeInstructions: includeInst,
+		})
+		if err != nil {
+			return 1, err
+		}
+		_ = asJSON
+		return 0, writeJSON(stdout, res)
 
 	case "list":
 		var project string
@@ -482,7 +560,7 @@ func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error
 		fmt.Fprintf(stdout, "%s\t%s\n", rec.URI, rec.State)
 		return 0, nil
 	default:
-		return 2, errors.New("usage: orca-projects thread {start|list|read|message|rename|checklist|close}")
+		return 2, errors.New("usage: orca-projects thread {start|current|list|read|message|rename|checklist|close}")
 	}
 }
 

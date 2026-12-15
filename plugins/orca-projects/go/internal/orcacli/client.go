@@ -647,6 +647,46 @@ func (c *Client) SendMail(ctx context.Context, opts MailOptions) (MailResult, er
 	}, nil
 }
 
+func (c *Client) DefaultModelForAgent(ctx context.Context, agent string) (string, error) {
+	ag := strings.TrimSpace(agent)
+	if ag == "" {
+		return "", errors.New("empty agent for model lookup")
+	}
+	out, err := c.run(ctx, "agent", "models", "--agent", ag, "--json")
+	if err != nil {
+		return "", err
+	}
+	res, err := unwrapEnvelope(out)
+	if err != nil {
+		return "", err
+	}
+	models, ok := res["models"].([]any)
+	if !ok || len(models) == 0 {
+		return "", fmt.Errorf("no models listed for agent %q", ag)
+	}
+	var firstID string
+	for _, item := range models {
+		m, ok := item.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		id := firstString(m, "id")
+		if id == "" {
+			continue
+		}
+		if firstID == "" {
+			firstID = id
+		}
+		if isDef, _ := m["isDefault"].(bool); isDef {
+			return id, nil
+		}
+	}
+	if firstID == "" {
+		return "", fmt.Errorf("no valid model ID found for agent %q", ag)
+	}
+	return firstID, nil
+}
+
 func (c *Client) BotToolsAdd(ctx context.Context, botName, toolName, target string) error {
 	if strings.TrimSpace(target) == "" {
 		return errors.New("empty MCP server target")

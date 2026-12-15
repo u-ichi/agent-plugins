@@ -240,84 +240,114 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 
 	case "project_create":
 		var a struct {
-			Project            string                `json:"project"`
-			Title              string                `json:"title"`
-			ConfigRepo         string                `json:"config_repo"`
-			ConfigProjectDir   string                `json:"config_project_dir"`
-			ConfigRepoDir      string                `json:"config_repo_dir"`
-			BotName            string                `json:"bot_name"`
-			CoordinatorAgent   string                `json:"coordinator_agent"`
-			DefaultThreadAgent string                `json:"default_thread_agent"`
-			DefaultRepo        string                `json:"default_repo"`
-			ProjectsRoot       string                `json:"projects_root"`
-			Instructions       string                `json:"instructions"`
-			InstructionsFile   string                `json:"instructions_file"`
-			SkillsSrc          string                `json:"skills_src"`
-			SHA                string                `json:"sha"`
-			MCPServers         []store.MCPServerSpec `json:"mcp_servers"`
-			RegisterBotTools   bool                  `json:"register_bot_tools"`
+			Project             string                              `json:"project"`
+			Title               string                              `json:"title"`
+			ConfigRepo          string                              `json:"config_repo"`
+			ConfigProjectDir    string                              `json:"config_project_dir"`
+			ConfigRepoDir       string                              `json:"config_repo_dir"`
+			BotName             string                              `json:"bot_name"`
+			CoordinatorAgent    string                              `json:"coordinator_agent"`
+			DefaultThreadAgent  string                              `json:"default_thread_agent"`
+			DefaultThreadModel  string                              `json:"default_thread_model"`
+			DefaultThreadEffort string                              `json:"default_thread_effort"`
+			AgentDefaults       map[string]store.AgentLaunchDefault `json:"agent_defaults"`
+			DefaultRepo         string                              `json:"default_repo"`
+			ProjectsRoot        string                              `json:"projects_root"`
+			Instructions        string                              `json:"instructions"`
+			InstructionsFile    string                              `json:"instructions_file"`
+			SkillsSrc           string                              `json:"skills_src"`
+			SHA                 string                              `json:"sha"`
+			MCPServers          []store.MCPServerSpec               `json:"mcp_servers"`
+			RegisterBotTools    bool                                `json:"register_bot_tools"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
 		}
 		return s.Svc.ProjectCreate(ctx, service.CreateProjectParams{
-			Name:               a.Project,
-			Title:              a.Title,
-			ConfigRepo:         a.ConfigRepo,
-			ConfigProjectDir:   a.ConfigProjectDir,
-			ConfigRepoDir:      a.ConfigRepoDir,
-			BotName:            a.BotName,
-			CoordinatorAgent:   a.CoordinatorAgent,
-			DefaultThreadAgent: a.DefaultThreadAgent,
-			DefaultRepo:        a.DefaultRepo,
-			ProjectsRoot:       a.ProjectsRoot,
-			Instructions:       a.Instructions,
-			InstructionsFile:   a.InstructionsFile,
-			SkillsSrc:          a.SkillsSrc,
-			SHA:                a.SHA,
-			MCPServers:         a.MCPServers,
-			RegisterBotTools:   a.RegisterBotTools,
+			Name:                a.Project,
+			Title:               a.Title,
+			ConfigRepo:          a.ConfigRepo,
+			ConfigProjectDir:    a.ConfigProjectDir,
+			ConfigRepoDir:       a.ConfigRepoDir,
+			BotName:             a.BotName,
+			CoordinatorAgent:    a.CoordinatorAgent,
+			DefaultThreadAgent:  a.DefaultThreadAgent,
+			DefaultThreadModel:  a.DefaultThreadModel,
+			DefaultThreadEffort: a.DefaultThreadEffort,
+			AgentDefaults:       a.AgentDefaults,
+			DefaultRepo:         a.DefaultRepo,
+			ProjectsRoot:        a.ProjectsRoot,
+			Instructions:        a.Instructions,
+			InstructionsFile:    a.InstructionsFile,
+			SkillsSrc:           a.SkillsSrc,
+			SHA:                 a.SHA,
+			MCPServers:          a.MCPServers,
+			RegisterBotTools:    a.RegisterBotTools,
 		})
 
 	case "project_update_settings":
 		var a struct {
-			Project            string                `json:"project"`
-			Title              string                `json:"title"`
-			ConfigRepo         string                `json:"config_repo"`
-			ConfigProjectDir   string                `json:"config_project_dir"`
-			ConfigRepoDir      string                `json:"config_repo_dir"`
-			BotName            string                `json:"bot_name"`
-			CoordinatorAgent   string                `json:"coordinator_agent"`
-			DefaultThreadAgent string                `json:"default_thread_agent"`
-			DefaultRepo        string                `json:"default_repo"`
-			ProjectsRoot       string                `json:"projects_root"`
-			Instructions       string                `json:"instructions"`
-			InstructionsFile   string                `json:"instructions_file"`
-			SkillsSrc          string                `json:"skills_src"`
-			SHA                string                `json:"sha"`
-			MCPServers         []store.MCPServerSpec `json:"mcp_servers"`
-			RegisterBotTools   bool                  `json:"register_bot_tools"`
+			Project             string                              `json:"project"`
+			Title               string                              `json:"title"`
+			ConfigRepo          string                              `json:"config_repo"`
+			ConfigProjectDir    string                              `json:"config_project_dir"`
+			ConfigRepoDir       string                              `json:"config_repo_dir"`
+			BotName             string                              `json:"bot_name"`
+			CoordinatorAgent    string                              `json:"coordinator_agent"`
+			DefaultThreadAgent  string                              `json:"default_thread_agent"`
+			DefaultThreadModel  string                              `json:"default_thread_model"`
+			DefaultThreadEffort string                              `json:"default_thread_effort"`
+			AgentDefaults       map[string]store.AgentLaunchDefault `json:"agent_defaults"`
+			DefaultRepo         string                              `json:"default_repo"`
+			ProjectsRoot        string                              `json:"projects_root"`
+			Instructions        string                              `json:"instructions"`
+			InstructionsFile    string                              `json:"instructions_file"`
+			SkillsSrc           string                              `json:"skills_src"`
+			SHA                 string                              `json:"sha"`
+			MCPServers          []store.MCPServerSpec               `json:"mcp_servers"`
+			RegisterBotTools    bool                                `json:"register_bot_tools"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
 		}
 		return s.Svc.ProjectUpdateSettings(ctx, service.UpdateProjectParams{
-			Name:               a.Project,
-			Title:              a.Title,
-			ConfigRepo:         a.ConfigRepo,
-			ConfigProjectDir:   a.ConfigProjectDir,
-			ConfigRepoDir:      a.ConfigRepoDir,
-			BotName:            a.BotName,
-			CoordinatorAgent:   a.CoordinatorAgent,
-			DefaultThreadAgent: a.DefaultThreadAgent,
-			DefaultRepo:        a.DefaultRepo,
-			ProjectsRoot:       a.ProjectsRoot,
-			Instructions:       a.Instructions,
-			InstructionsFile:   a.InstructionsFile,
-			SkillsSrc:          a.SkillsSrc,
-			SHA:                a.SHA,
-			MCPServers:         a.MCPServers,
-			RegisterBotTools:   a.RegisterBotTools,
+			Name:                a.Project,
+			Title:               a.Title,
+			ConfigRepo:          a.ConfigRepo,
+			ConfigProjectDir:    a.ConfigProjectDir,
+			ConfigRepoDir:       a.ConfigRepoDir,
+			BotName:             a.BotName,
+			CoordinatorAgent:    a.CoordinatorAgent,
+			DefaultThreadAgent:  a.DefaultThreadAgent,
+			DefaultThreadModel:  a.DefaultThreadModel,
+			DefaultThreadEffort: a.DefaultThreadEffort,
+			AgentDefaults:       a.AgentDefaults,
+			DefaultRepo:         a.DefaultRepo,
+			ProjectsRoot:        a.ProjectsRoot,
+			Instructions:        a.Instructions,
+			InstructionsFile:    a.InstructionsFile,
+			SkillsSrc:           a.SkillsSrc,
+			SHA:                 a.SHA,
+			MCPServers:          a.MCPServers,
+			RegisterBotTools:    a.RegisterBotTools,
+		})
+
+	case "thread_current":
+		var a struct {
+			CWD                 string `json:"cwd"`
+			WorktreePath        string `json:"worktree_path"`
+			IncludeInstructions bool   `json:"include_instructions"`
+		}
+		if err := json.Unmarshal(rawArgs, &a); err != nil {
+			return nil, err
+		}
+		cwd := strings.TrimSpace(a.CWD)
+		if cwd == "" {
+			cwd = strings.TrimSpace(a.WorktreePath)
+		}
+		return s.Svc.ThreadCurrent(service.CurrentThreadParams{
+			CWD:                 cwd,
+			IncludeInstructions: a.IncludeInstructions,
 		})
 
 	case "thread_start":
@@ -615,6 +645,16 @@ func toolDefinitions() []map[string]any {
 		"status": strProp("pending | in_progress | done | skipped | failed"),
 	}, "title", "status")
 
+	agentDefaultEntrySchema := objSchema(map[string]any{
+		"model":  strProp("標準モデル ID（'-' で解除）"),
+		"effort": strProp("標準推論レベル（low | medium | high | xhigh | max 等、'-' で解除）"),
+	})
+	agentDefaultsMapSchema := map[string]any{
+		"type":                 "object",
+		"description":          "エージェント別の標準 model / effort マップ（キー: claude | codex | antigravity | pi）",
+		"additionalProperties": agentDefaultEntrySchema,
+	}
+
 	return []map[string]any{
 		{
 			"name":        "project_list",
@@ -623,7 +663,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "project_get",
-			"description": "指定した Orca プロジェクトの設定と反映済み SHA を返す。",
+			"description": "指定した Orca プロジェクトの設定（標準エージェント・標準 model/effort・反映済み SHA を含む）を返す。",
 			"inputSchema": objSchema(map[string]any{
 				"project": strProp("プロジェクト名（例: dashboard）または orca://project/<name>"),
 			}, "project"),
@@ -632,36 +672,50 @@ func toolDefinitions() []map[string]any {
 			"name":        "project_create",
 			"description": "Orca プロジェクトを作成・初期化し、指示と skill ディレクトリを準備して Bot の作業ディレクトリと紐付ける。",
 			"inputSchema": objSchema(map[string]any{
-				"project":              strProp("プロジェクトのスラッグ（例: dashboard）"),
-				"title":                strProp("表示名（例: タスク管理）"),
-				"config_repo":          strProp("設定リポジトリ（例: u-ichi/projects-core-config）"),
-				"config_project_dir":   strProp("設定リポジトリ内のディレクトリ（例: projects/dashboard）"),
-				"config_repo_dir":      strProp("設定リポジトリのローカル clone パス"),
-				"bot_name":             strProp("コーディネーターとして使う Orca Bot 名（例: coordinator）"),
-				"coordinator_agent":    strProp("コーディネーターのエージェント（claude | codex | antigravity/agy | pi）"),
-				"default_thread_agent": strProp("スレッドの既定エージェント（claude | codex | antigravity/agy | pi）"),
-				"default_repo":         strProp("スレッドの既定対象リポジトリ名"),
-				"instructions":         strProp("初期プロジェクト指示全文"),
-				"instructions_file":    strProp("初期プロジェクト指示ファイルのパス"),
-				"sha":                  strProp("反映元の commit SHA"),
-				"register_bot_tools":   boolProp("mcp_servers を orca bot tools add で登録するか"),
+				"project":               strProp("プロジェクトのスラッグ（例: dashboard）"),
+				"title":                 strProp("表示名（例: タスク管理）"),
+				"config_repo":           strProp("設定リポジトリ（例: u-ichi/projects-core-config）"),
+				"config_project_dir":    strProp("設定リポジトリ内のディレクトリ（例: projects/dashboard）"),
+				"config_repo_dir":       strProp("設定リポジトリのローカル clone パス"),
+				"bot_name":              strProp("コーディネーターとして使う Orca Bot 名（例: dashboard）"),
+				"coordinator_agent":     strProp("コーディネーターのエージェント（claude | codex | antigravity/agy | pi）"),
+				"default_thread_agent":  strProp("スレッドの既定エージェント（claude | codex | antigravity/agy | pi）"),
+				"default_thread_model":  strProp("既定スレッドエージェントの標準モデル ID（任意）"),
+				"default_thread_effort": strProp("スレッドの標準推論レベル（low | medium | high | xhigh | max 等、任意）"),
+				"agent_defaults":        agentDefaultsMapSchema,
+				"default_repo":          strProp("スレッドの既定対象リポジトリ名"),
+				"instructions":          strProp("初期プロジェクト指示全文"),
+				"instructions_file":     strProp("初期プロジェクト指示ファイルのパス"),
+				"sha":                   strProp("反映元の commit SHA"),
+				"register_bot_tools":    boolProp("mcp_servers を orca bot tools add で登録するか"),
 			}, "project"),
 		},
 		{
 			"name":        "project_update_settings",
-			"description": "プロジェクト指示・skill・既定エージェント・Bot 設定を更新し、Bot と稼働中スレッドの紐付けを最新化する。",
+			"description": "プロジェクト指示・skill・既定エージェント・標準 model/effort・Bot 設定を更新し、Bot と稼働中スレッドの紐付けを最新化する。",
 			"inputSchema": objSchema(map[string]any{
-				"project":              strProp("プロジェクト名"),
-				"title":                strProp("表示名"),
-				"config_repo_dir":      strProp("設定リポジトリのローカル clone パス（skill 同期元）"),
-				"bot_name":             strProp("Orca Bot 名"),
-				"coordinator_agent":    strProp("claude | codex | antigravity/agy | pi"),
-				"default_thread_agent": strProp("claude | codex | antigravity/agy | pi"),
-				"default_repo":         strProp("既定対象リポジトリ名"),
-				"instructions":         strProp("新しいプロジェクト指示全文"),
-				"instructions_file":    strProp("新しいプロジェクト指示ファイルのパス"),
-				"sha":                  strProp("反映元の commit SHA"),
+				"project":               strProp("プロジェクト名"),
+				"title":                 strProp("表示名"),
+				"config_repo_dir":       strProp("設定リポジトリのローカル clone パス（skill 同期元）"),
+				"bot_name":              strProp("Orca Bot 名"),
+				"coordinator_agent":     strProp("claude | codex | antigravity/agy | pi"),
+				"default_thread_agent":  strProp("claude | codex | antigravity/agy | pi"),
+				"default_thread_model":  strProp("既定スレッドエージェントの標準モデル ID（'-' で解除）"),
+				"default_thread_effort": strProp("スレッドの標準推論レベル（'-' で解除）"),
+				"agent_defaults":        agentDefaultsMapSchema,
+				"default_repo":          strProp("既定対象リポジトリ名"),
+				"instructions":          strProp("新しいプロジェクト指示全文"),
+				"instructions_file":     strProp("新しいプロジェクト指示ファイルのパス"),
+				"sha":                   strProp("反映元の commit SHA"),
 			}, "project"),
+		},
+		{
+			"name":        "thread_current",
+			"description": "現在の作業ディレクトリ（cwd）に紐付く Orca スレッドの thread_uri（orca://project/<project>/thread/<id>）・project・事前結合指示パス（instructions_path）・skills_root を返す。スレッドから自分の thread_uri や指示パスを確認するときに cwd を渡して呼び出す。",
+			"inputSchema": objSchema(map[string]any{
+				"cwd":                  strProp("現在の作業ディレクトリの絶対パス"),
+				"include_instructions": boolProp("true のとき事前結合済みの指示全文もレスポンスに含める（既定 false）"),
+			}, "cwd"),
 		},
 		{
 			"name":        "thread_start",

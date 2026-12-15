@@ -29,24 +29,32 @@ type MCPServerSpec struct {
 	Target string `json:"target"`
 }
 
+type AgentLaunchDefault struct {
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+}
+
 type ProjectRecord struct {
-	Name               string          `json:"name"`
-	URI                string          `json:"uri"`
-	Title              string          `json:"title,omitempty"`
-	ConfigRepo         string          `json:"config_repo,omitempty"`
-	ConfigProjectDir   string          `json:"config_project_dir,omitempty"`
-	ConfigRepoDir      string          `json:"config_repo_dir,omitempty"`
-	BotName            string          `json:"bot_name,omitempty"`
-	CoordinatorAgent   string          `json:"coordinator_agent"`
-	DefaultThreadAgent string          `json:"default_thread_agent"`
-	DefaultRepo        string          `json:"default_repo,omitempty"`
-	ProjectsRoot       string          `json:"projects_root,omitempty"`
-	InstructionsPath   string          `json:"instructions_path"`
-	SkillsRoot         string          `json:"skills_root"`
-	AppliedSHA         string          `json:"applied_sha,omitempty"`
-	MCPServers         []MCPServerSpec `json:"mcp_servers,omitempty"`
-	CreatedAt          string          `json:"created_at"`
-	UpdatedAt          string          `json:"updated_at"`
+	Name                string                        `json:"name"`
+	URI                 string                        `json:"uri"`
+	Title               string                        `json:"title,omitempty"`
+	ConfigRepo          string                        `json:"config_repo,omitempty"`
+	ConfigProjectDir    string                        `json:"config_project_dir,omitempty"`
+	ConfigRepoDir       string                        `json:"config_repo_dir,omitempty"`
+	BotName             string                        `json:"bot_name,omitempty"`
+	CoordinatorAgent    string                        `json:"coordinator_agent"`
+	DefaultThreadAgent  string                        `json:"default_thread_agent"`
+	DefaultThreadModel  string                        `json:"default_thread_model,omitempty"`
+	DefaultThreadEffort string                        `json:"default_thread_effort,omitempty"`
+	AgentDefaults       map[string]AgentLaunchDefault `json:"agent_defaults,omitempty"`
+	DefaultRepo         string                        `json:"default_repo,omitempty"`
+	ProjectsRoot        string                        `json:"projects_root,omitempty"`
+	InstructionsPath    string                        `json:"instructions_path"`
+	SkillsRoot          string                        `json:"skills_root"`
+	AppliedSHA          string                        `json:"applied_sha,omitempty"`
+	MCPServers          []MCPServerSpec               `json:"mcp_servers,omitempty"`
+	CreatedAt           string                        `json:"created_at"`
+	UpdatedAt           string                        `json:"updated_at"`
 }
 
 type ChecklistItem struct {
@@ -245,6 +253,10 @@ func (s *Store) CoordinatorBundleFile(name string) string {
 
 func (s *Store) ThreadBundleFile(name string) string {
 	return filepath.Join(s.InstructionsDir(name), "thread.bundle.md")
+}
+
+func (s *Store) ThreadInstanceBundleFile(project, threadID string) string {
+	return filepath.Join(s.InstructionsDir(project), "threads", threadID+".bundle.md")
 }
 
 func (s *Store) SkillsDir(name string) string {
