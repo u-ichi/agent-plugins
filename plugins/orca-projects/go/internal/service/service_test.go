@@ -284,12 +284,12 @@ func TestFourAgentsCoordinatorAndThreads(t *testing.T) {
 		t.Fatalf("expected synced skill at %s: %v", syncedSkill, err)
 	}
 	botBind, err := binding.Lookup(h.storeRoot, filepath.Join(h.botsDir, "coordinator"))
-	if err != nil || botBind == nil {
-		t.Fatalf("expected bot directory binding: err=%v bind=%v", err, botBind)
+	if err != nil || botBind == nil || botBind.InstructionsPath != h.svc.Store.CoordinatorBundleFile("dashboard") {
+		t.Fatalf("expected bot directory binding to coordinator bundle: err=%v bind=%+v", err, botBind)
 	}
 	soulBytes, err := os.ReadFile(filepath.Join(h.botsDir, "coordinator", "SOUL.md"))
-	if err != nil || !strings.Contains(string(soulBytes), "orca://project/dashboard") || !strings.Contains(string(soulBytes), proj.InstructionsPath) {
-		t.Fatalf("expected bot SOUL.md managed context, got %q err=%v", string(soulBytes), err)
+	if err != nil || !strings.Contains(string(soulBytes), "orca://project/dashboard") || !strings.Contains(string(soulBytes), "# Coordinator Rules") {
+		t.Fatalf("expected bot SOUL.md prebundled coordinator context, got %q err=%v", string(soulBytes), err)
 	}
 
 	// Launch 4 threads, one for each required agent: claude, codex, agy (-> antigravity), pi.
@@ -331,7 +331,7 @@ func TestFourAgentsCoordinatorAndThreads(t *testing.T) {
 			t.Fatal(err)
 		}
 		wb, err := binding.Lookup(h.storeRoot, subDir)
-		if err != nil || wb == nil || wb.Project != "dashboard" || wb.InstructionsPath != proj.InstructionsPath {
+		if err != nil || wb == nil || wb.Project != "dashboard" || wb.InstructionsPath != h.svc.Store.ThreadBundleFile("dashboard") {
 			t.Fatalf("subdirectory binding lookup failed: wb=%+v err=%v", wb, err)
 		}
 	}
@@ -365,8 +365,8 @@ func TestFourAgentsCoordinatorAndThreads(t *testing.T) {
 		t.Fatalf("applied_sha = %q, want 2222222", updatedProj.AppliedSHA)
 	}
 	gotInst, err := os.ReadFile(botBind.InstructionsPath)
-	if err != nil || string(gotInst) != v2Text {
-		t.Fatalf("updated instructions mismatch: %q (err=%v)", string(gotInst), err)
+	if err != nil || !strings.Contains(string(gotInst), strings.TrimSpace(v2Text)) || !strings.Contains(string(gotInst), "# Coordinator Rules") {
+		t.Fatalf("updated compiled bundle mismatch: %q (err=%v)", string(gotInst), err)
 	}
 }
 

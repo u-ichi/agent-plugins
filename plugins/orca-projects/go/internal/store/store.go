@@ -239,6 +239,14 @@ func (s *Store) InstructionsFile(name string) string {
 	return filepath.Join(s.InstructionsDir(name), "current.md")
 }
 
+func (s *Store) CoordinatorBundleFile(name string) string {
+	return filepath.Join(s.InstructionsDir(name), "coordinator.bundle.md")
+}
+
+func (s *Store) ThreadBundleFile(name string) string {
+	return filepath.Join(s.InstructionsDir(name), "thread.bundle.md")
+}
+
 func (s *Store) SkillsDir(name string) string {
 	return filepath.Join(s.ProjectDir(name), "skills")
 }

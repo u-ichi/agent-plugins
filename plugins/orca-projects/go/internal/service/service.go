@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/u-ichi/orca-projects/internal/agents"
@@ -595,13 +596,17 @@ func copyDirectoryFiles(srcRoot, dstRoot string) error {
 }
 
 func (svc *Service) bindBotAndActiveThreadsUnlocked(rec *store.ProjectRecord) error {
+	coordBundlePath, threadBundlePath, coordBundleContent, err := svc.compileRoleBundlesUnlocked(rec)
+	if err != nil {
+		return err
+	}
 	if rec.BotName != "" && svc.OrcaBotsDir != "" {
 		botDir := filepath.Join(svc.OrcaBotsDir, rec.BotName)
 		if st, err := os.Stat(botDir); err == nil && st.IsDir() {
-			if _, err := binding.Save(svc.Store.Root, botDir, rec.InstructionsPath, rec.SkillsRoot, rec.Name); err != nil {
+			if _, err := binding.Save(svc.Store.Root, botDir, coordBundlePath, rec.SkillsRoot, rec.Name); err != nil {
 				return fmt.Errorf("bind bot directory %s: %w", botDir, err)
 			}
-			if err := syncBotSoulContext(botDir, rec); err != nil && !isPermissionDenied(err) {
+			if err := syncBotSoulContext(botDir, rec, coordBundlePath, coordBundleContent); err != nil && !isPermissionDenied(err) {
 				return fmt.Errorf("sync bot SOUL.md %s: %w", botDir, err)
 			}
 		}
@@ -615,7 +620,7 @@ func (svc *Service) bindBotAndActiveThreadsUnlocked(rec *store.ProjectRecord) er
 			continue
 		}
 		if st, err := os.Stat(th.WorktreePath); err == nil && st.IsDir() {
-			dest, bErr := binding.Save(svc.Store.Root, th.WorktreePath, rec.InstructionsPath, rec.SkillsRoot, rec.Name)
+			dest, bErr := binding.Save(svc.Store.Root, th.WorktreePath, threadBundlePath, rec.SkillsRoot, rec.Name)
 			if bErr != nil {
 				return bErr
 			}
@@ -645,7 +650,127 @@ func isPermissionDenied(err error) bool {
 	return strings.Contains(msg, "operation not permitted") || strings.Contains(msg, "permission denied")
 }
 
-func syncBotSoulContext(botDir string, rec *store.ProjectRecord) error {
+func findPotetoModeSkill(skillsRoot string) (string, string) {
+	if skillsRoot != "" {
+		p := filepath.Join(skillsRoot, "poteto-mode", "SKILL.md")
+		if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
+			return p, string(b)
+		}
+	}
+	home := binding.HomeDir()
+	if home == "" {
+		return "", ""
+	}
+	var roots []string
+	for _, dir := range []string{".claude/plugins", ".claude-sub/plugins"} {
+		roots = append(roots, filepath.Join(home, dir))
+	}
+	visited := map[string]bool{}
+	var search func(dir string, depth int) (string, string)
+	search = func(dir string, depth int) (string, string) {
+		if depth > 7 {
+			return "", ""
+		}
+		realDir := dir
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			realDir = r
+		}
+		if visited[realDir] {
+			return "", ""
+		}
+		visited[realDir] = true
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return "", ""
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if name == ".trash" || name == ".git" || name == "node_modules" {
+				continue
+			}
+			child := filepath.Join(dir, name)
+			if strings.HasSuffix(filepath.ToSlash(child), "/skills/poteto-mode/SKILL.md") {
+				if b, rErr := os.ReadFile(child); rErr == nil && len(b) > 0 {
+					return child, string(b)
+				}
+			}
+			st, sErr := os.Stat(child)
+			if sErr == nil && st.IsDir() {
+				if p, content := search(child, depth+1); p != "" {
+					return p, content
+				}
+			}
+		}
+		return "", ""
+	}
+	for _, root := range roots {
+		if p, content := search(root, 0); p != "" {
+			return p, content
+		}
+	}
+	return "", ""
+}
+
+func appendOptionalFileSection(dst *strings.Builder, heading, path string) {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	fmt.Fprintf(dst, "\n\n---\n\n<!-- prebundled: %s -->\n## %s\n\n%s", filepath.Base(path), heading, strings.TrimSpace(string(raw)))
+}
+
+func (svc *Service) compileRoleBundlesUnlocked(rec *store.ProjectRecord) (coordPath, threadPath, coordContent string, err error) {
+	baseBytes, rErr := os.ReadFile(rec.InstructionsPath)
+	if rErr != nil {
+		return rec.InstructionsPath, rec.InstructionsPath, "", nil
+	}
+	baseText := strings.TrimSpace(string(baseBytes))
+	potetoPath, potetoText := findPotetoModeSkill(rec.SkillsRoot)
+
+	var coord strings.Builder
+	coord.WriteString("<!-- orca-projects compiled coordinator bundle -->\n")
+	fmt.Fprintf(&coord, "# %s コーディネーター実行バンドル（事前結合済み）\n\n", rec.Name)
+	fmt.Fprintf(&coord, "- 対象プロジェクト: `%s` (`%s`)\n", rec.Title, rec.URI)
+	fmt.Fprintf(&coord, "- スキルディレクトリ: `%s`\n", rec.SkillsRoot)
+	coord.WriteString("- 高速実行規約: このバンドルにはプロジェクト指示（`current.md`）、`coordinator-rules/SKILL.md`、`orca-coordinator.md`、および `poteto-mode/SKILL.md` が Go によって事前結合されています。会話開始時のこれら個別ファイルの Read や `find ~/.claude/plugins` のシェル実行は一切行わず、新規依頼では即座に `orca-projects` MCP の `thread_start`（既存スレッド確認が必要な場合のみ `thread_list` 1 回）を呼び出してください。\n\n")
+	coord.WriteString(baseText)
+	appendOptionalFileSection(&coord, "事前結合 skill: coordinator-rules", filepath.Join(rec.SkillsRoot, "coordinator-rules", "SKILL.md"))
+	appendOptionalFileSection(&coord, "事前結合 reference: orca-coordinator", filepath.Join(rec.SkillsRoot, "coordinator-rules", "references", "orca-coordinator.md"))
+	if potetoText != "" {
+		fmt.Fprintf(&coord, "\n\n---\n\n<!-- prebundled: %s -->\n## 事前結合 skill: poteto-mode\n\n%s\n", potetoPath, strings.TrimSpace(potetoText))
+	} else {
+		coord.WriteString("\n\n---\n\n## 事前結合 skill: poteto-mode\n\nこのホスト環境では `poteto-mode/SKILL.md` は未検出（Go で事前探索済みのため `find ~/.claude/plugins` の実行は不要）。\n")
+	}
+
+	var th strings.Builder
+	th.WriteString("<!-- orca-projects compiled thread bundle -->\n")
+	fmt.Fprintf(&th, "# %s スレッド実行バンドル（事前結合済み）\n\n", rec.Name)
+	fmt.Fprintf(&th, "- 対象プロジェクト: `%s` (`%s`)\n", rec.Title, rec.URI)
+	fmt.Fprintf(&th, "- スキルディレクトリ: `%s`\n", rec.SkillsRoot)
+	th.WriteString("- 高速実行規約: このバンドルにはプロジェクト指示（`current.md`）、`thread-rules/SKILL.md`、`orca-thread.md`、`use-pstack/SKILL.md`、および `poteto-mode/SKILL.md` が Go によって事前結合されています。これらの個別ファイルの再 Read や `find ~/.claude/plugins` のシェル実行は行わず、作業内容に合う playbook（または `figure-it-out`）のみ必要に応じて Read して直ちに作業を進めてください。\n\n")
+	th.WriteString(baseText)
+	appendOptionalFileSection(&th, "事前結合 skill: thread-rules", filepath.Join(rec.SkillsRoot, "thread-rules", "SKILL.md"))
+	appendOptionalFileSection(&th, "事前結合 reference: orca-thread", filepath.Join(rec.SkillsRoot, "thread-rules", "references", "orca-thread.md"))
+	appendOptionalFileSection(&th, "事前結合 skill: use-pstack", filepath.Join(rec.SkillsRoot, "use-pstack", "SKILL.md"))
+	if potetoText != "" {
+		fmt.Fprintf(&th, "\n\n---\n\n<!-- prebundled: %s -->\n## 事前結合 skill: poteto-mode\n\n%s\n", potetoPath, strings.TrimSpace(potetoText))
+	} else {
+		th.WriteString("\n\n---\n\n## 事前結合 skill: poteto-mode\n\nこのホスト環境では `poteto-mode/SKILL.md` は未検出（Go で事前探索済みのため `find ~/.claude/plugins` の実行は不要）。\n")
+	}
+
+	coordPath = svc.Store.CoordinatorBundleFile(rec.Name)
+	threadPath = svc.Store.ThreadBundleFile(rec.Name)
+	coordContent = coord.String()
+	if err := store.WriteBytesAtomic(coordPath, []byte(coordContent), 0600); err != nil {
+		return "", "", "", err
+	}
+	if err := store.WriteBytesAtomic(threadPath, []byte(th.String()), 0600); err != nil {
+		return "", "", "", err
+	}
+	return coordPath, threadPath, coordContent, nil
+}
+
+func syncBotSoulContext(botDir string, rec *store.ProjectRecord, coordBundlePath, coordBundleContent string) error {
 	soulPath := filepath.Join(botDir, "SOUL.md")
 	existing, err := os.ReadFile(soulPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -655,8 +780,17 @@ func syncBotSoulContext(botDir string, rec *store.ProjectRecord) error {
 	if rec.Title != "" {
 		title = fmt.Sprintf("%s (%s)", rec.Title, rec.Name)
 	}
-	block := fmt.Sprintf("%s\n## プロジェクト運営コンテキスト（orca-projects 管理）\n\n- 対象プロジェクト: `%s` (`%s`)\n- 役割: プロジェクト全体のコーディネーター（PdM）。開発や調査の実作業は自分で抱え込まず、`orca-projects` MCP の `thread_start` で専用作業ツリーのスレッド（`claude`・`codex`・`antigravity`・`pi`）を起動して任せ、`thread_list`・`thread_read`・`thread_message`・`thread_rename`・`thread_checklist`・`thread_close`・`schedule_wakeup` で進行を管理する。\n- プロジェクト指示と skill: 会話に `<project-instructions>` がまだ挿入されていないターンや `compact` 後は、応答前に必ず `%s` を Read して従う。skill を読むときは `%s/<skill名>/SKILL.md` を Read する。\n%s",
-		botSoulContextBegin, title, rec.URI, rec.InstructionsPath, rec.SkillsRoot, botSoulContextEnd)
+	var blockBuilder strings.Builder
+	blockBuilder.WriteString(botSoulContextBegin + "\n")
+	blockBuilder.WriteString("## プロジェクト運営コンテキスト（orca-projects 管理・事前結合済み）\n\n")
+	fmt.Fprintf(&blockBuilder, "- 対象プロジェクト: `%s` (`%s`)\n", title, rec.URI)
+	blockBuilder.WriteString("- 役割: プロジェクト全体のコーディネーター（PdM）。開発や調査の実作業は自分で抱え込まず、`orca-projects` MCP の `thread_start` で専用作業ツリーのスレッド（`claude`・`codex`・`antigravity`・`pi`）を起動して任せる。\n")
+	fmt.Fprintf(&blockBuilder, "- 事前結合ルール: 下にプロジェクト指示、`coordinator-rules`、`orca-coordinator`、`poteto-mode` がすべて展開済みのため、会話開始時に `%s` や `%s` や `coordinator-rules` を Read したり `find ~/.claude/plugins` を実行したりする必要は一切ない。直ちに `orca-projects` MCP ツールを呼び出して応答せよ。他の個別 skill が必要なときだけ `%s/<skill名>/SKILL.md` を Read する。\n\n", rec.InstructionsPath, coordBundlePath, rec.SkillsRoot)
+	if strings.TrimSpace(coordBundleContent) != "" {
+		blockBuilder.WriteString(strings.TrimSpace(coordBundleContent) + "\n")
+	}
+	blockBuilder.WriteString(botSoulContextEnd)
+	block := blockBuilder.String()
 
 	text := string(existing)
 	var updated string
@@ -682,10 +816,21 @@ func syncBotSoulContext(botDir string, rec *store.ProjectRecord) error {
 	return store.WriteBytesAtomic(soulPath, []byte(updated), 0644)
 }
 
-func composeInitialThreadPrompt(proj *store.ProjectRecord, threadID, threadURI, rawPrompt string) string {
+func (svc *Service) effectiveThreadInstructionsPath(proj *store.ProjectRecord) string {
+	bundle := svc.Store.ThreadBundleFile(proj.Name)
+	if st, err := os.Stat(bundle); err == nil && st.Mode().IsRegular() {
+		return bundle
+	}
+	return proj.InstructionsPath
+}
+
+func composeInitialThreadPrompt(proj *store.ProjectRecord, instPath, threadID, threadURI, rawPrompt string) string {
 	trimmed := strings.TrimSpace(rawPrompt)
 	if trimmed == "" || strings.HasPrefix(trimmed, "<orca-project-thread>\n") {
 		return rawPrompt
+	}
+	if instPath == "" {
+		instPath = proj.InstructionsPath
 	}
 	var hdr strings.Builder
 	hdr.WriteString("<orca-project-thread>\n")
@@ -695,9 +840,9 @@ func composeInitialThreadPrompt(proj *store.ProjectRecord, threadID, threadURI, 
 	}
 	fmt.Fprintf(&hdr, "thread_id: %s\n", threadID)
 	fmt.Fprintf(&hdr, "thread_uri: %s\n", threadURI)
-	fmt.Fprintf(&hdr, "instructions_path: %s\n", proj.InstructionsPath)
+	fmt.Fprintf(&hdr, "instructions_path: %s\n", instPath)
 	fmt.Fprintf(&hdr, "skills_root: %s\n", proj.SkillsRoot)
-	hdr.WriteString("note: 会話に <project-instructions> が未挿入の場合は作業開始前に instructions_path を Read して従い、skill は skills_root/<skill名>/SKILL.md を Read してください。orca-projects や tazuna へのスレッド状態記録には上記の thread_uri を使ってください。\n")
+	hdr.WriteString("note: 会話に <project-instructions> が未挿入の場合は作業開始前に instructions_path（プロジェクト指示・thread-rules・orca-thread・use-pstack・poteto-mode を事前結合済み）を1回だけ Read してください（個別 skill の重複 Read や find ~/.claude/plugins の実行は不要です）。orca-projects や tazuna への状態記録には上記の thread_uri を使ってください。\n")
 	hdr.WriteString("</orca-project-thread>\n\n")
 	hdr.WriteString(rawPrompt)
 	return hdr.String()
@@ -871,7 +1016,8 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 		wtPath = absWT
 	}
 
-	bindPath, err := binding.Save(svc.Store.Root, wtPath, proj.InstructionsPath, proj.SkillsRoot, proj.Name)
+	threadInstPath := svc.effectiveThreadInstructionsPath(proj)
+	bindPath, err := binding.Save(svc.Store.Root, wtPath, threadInstPath, proj.SkillsRoot, proj.Name)
 	if err != nil {
 		return nil, fmt.Errorf("bind worktree: %w", err)
 	}
@@ -883,7 +1029,7 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 	var turnStartedAt string
 
 	threadURI := store.ThreadURI(proj.Name, threadID)
-	launchPrompt := composeInitialThreadPrompt(proj, threadID, threadURI, p.Prompt)
+	launchPrompt := composeInitialThreadPrompt(proj, threadInstPath, threadID, threadURI, p.Prompt)
 
 	surface := strings.TrimSpace(p.Surface)
 	if !p.NoLaunch {
@@ -922,14 +1068,28 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 			state = "working"
 			turnStartedAt = now
 		}
+		var wg sync.WaitGroup
 		if sessionID != "" {
-			_ = svc.Orca.ChatRename(ctx, sessionID, displayTitle)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = svc.Orca.ChatRename(ctx, sessionID, displayTitle)
+			}()
 		} else if strings.HasPrefix(handle, "term_") {
-			_ = svc.Orca.TerminalRename(ctx, handle, displayTitle)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = svc.Orca.TerminalRename(ctx, handle, displayTitle)
+			}()
 		}
 		if wtPath != "" {
-			_ = svc.Orca.WorktreeSet(ctx, wtPath, displayTitle, "")
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = svc.Orca.WorktreeSet(ctx, wtPath, displayTitle, "")
+			}()
 		}
+		wg.Wait()
 	}
 
 	rec := &store.ThreadRecord{

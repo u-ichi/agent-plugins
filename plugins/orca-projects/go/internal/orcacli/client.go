@@ -273,7 +273,7 @@ func (c *Client) WorktreeCreate(ctx context.Context, opts WorktreeCreateOptions)
 	if !strings.Contains(repo, ":") || strings.HasPrefix(repo, "/") {
 		repo = "path:" + repo
 	}
-	args := []string{"worktree", "create", "--repo", repo, "--name", strings.TrimSpace(opts.Name), "--no-parent"}
+	args := []string{"worktree", "create", "--repo", repo, "--name", strings.TrimSpace(opts.Name), "--setup", "skip", "--no-parent"}
 	if strings.TrimSpace(opts.Branch) != "" {
 		args = append(args, "--branch", strings.TrimSpace(opts.Branch))
 	}
