@@ -886,7 +886,7 @@ func (svc *Service) compileRoleBundlesUnlocked(rec *store.ProjectRecord) (coordP
 	fmt.Fprintf(&th, "- 対象プロジェクト: `%s` (`%s`)\n", rec.Title, rec.URI)
 	fmt.Fprintf(&th, "- スキルディレクトリ: `%s`\n", rec.SkillsRoot)
 	th.WriteString("- 高速実行規約: このバンドルにはプロジェクト指示（`current.md`）、`thread-rules/SKILL.md`、`orca-thread.md`、`use-pstack/SKILL.md`、および `poteto-mode/SKILL.md` が Go によって事前結合されています。これらの個別ファイルの再 Read や `find ~/.claude/plugins` のシェル実行は行わず、作業内容に合う playbook（または `figure-it-out`）のみ必要に応じて Read して直ちに作業を進めてください。\n")
-	th.WriteString("- 画面シンプル化規約: チャット画面への途中発話や最終返信に「まず skill『…』を読みます」「skill『…』に沿って確認します」といった内部 skill 名・playbook 名・原則名・ルールファイル読み取りの途中実況を一切出力しないでください。必要な確認やツール実行は黙って進め、作業結果と結論だけを簡潔に出力してください。自分の `thread_uri` はこのバンドル先頭または `orca-projects` MCP の `thread_current`（引数 `cwd`）で取得し、`tazuna` MCP が使える環境では `put_thread_state` にその `thread_uri` を渡して状態を同期してください。\n\n")
+	th.WriteString("- 画面シンプル化規約: `AGENTS.md` にある使う手順の事前宣言は Orca のスレッドでは行わず、チャット画面への途中発話や最終返信に「まず skill『…』を読みます」「skill『…』に沿って確認します」といった内部 skill 名・playbook 名・原則名・ルールファイル読み取りの途中実況を一切出力しないでください。必要な確認やツール実行は黙って進め、作業結果と結論だけを簡潔に出力してください。自分の `thread_uri` はこのバンドル先頭または `orca-projects` MCP の `thread_current`（引数 `cwd`）で取得し、`tazuna` MCP が使える環境では `put_thread_state` にその `thread_uri` を渡して状態を同期してください。\n\n")
 	th.WriteString(baseText)
 	appendOptionalFileSection(&th, "事前結合 skill: thread-rules", filepath.Join(rec.SkillsRoot, "thread-rules", "SKILL.md"))
 	appendOptionalFileSection(&th, "事前結合 reference: orca-thread", filepath.Join(rec.SkillsRoot, "thread-rules", "references", "orca-thread.md"))
