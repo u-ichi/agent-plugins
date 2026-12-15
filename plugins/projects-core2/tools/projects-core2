@@ -22,9 +22,30 @@ compute_hash() {
   ) | sha256 | cut -c1-12
 }
 
+cache_base() {
+  if [ -n "${XDG_CACHE_HOME:-}" ]; then
+    printf '%s\n' "$XDG_CACHE_HOME/projects-core2"
+    return
+  fi
+  primary="$HOME/.cache/projects-core2"
+  if [ -d "$primary" ] && [ -w "$primary" ]; then
+    printf '%s\n' "$primary"
+    return
+  fi
+  if mkdir -p "$primary" 2>/dev/null; then
+    printf '%s\n' "$primary"
+    return
+  fi
+  if [ "$(uname -s)" = "Darwin" ] && [ -d "$HOME/Library/Caches" ]; then
+    printf '%s\n' "$HOME/Library/Caches/projects-core2"
+    return
+  fi
+  printf '%s\n' "$primary"
+}
+
 source_hash() {
   [ -d "$godir" ] || { echo "projects-core2: no go sources at $godir" >&2; return 1; }
-  root="${XDG_CACHE_HOME:-$HOME/.cache}/projects-core2"
+  root=$(cache_base)
   key=$(sha256 <<EOF
 $godir
 EOF
@@ -78,7 +99,11 @@ case $(uname -m) in
 esac
 
 asset="projects-core2-$goos-$goarch"
-dir="${XDG_CACHE_HOME:-$HOME/.cache}/projects-core2/$hash"
+# Prefer pre-warmed read-only host cache at ~/.cache/projects-core2 when present.
+if [ -z "${XDG_CACHE_HOME:-}" ] && [ -x "$HOME/.cache/projects-core2/$hash/$asset" ]; then
+  exec "$HOME/.cache/projects-core2/$hash/$asset" "$@"
+fi
+dir="$(cache_base)/$hash"
 bin="$dir/$asset"
 
 if [ -x "$bin" ]; then
@@ -102,7 +127,7 @@ download_gh() {
 
 download_public() {
   url="https://github.com/$release_repo/releases/download/$tag"
-  curl -fsSL "$url/$asset" -o "$tmp/$asset" && curl -fsSL "$url/SHA256SUMS" -o "$tmp/SHA256SUMS"
+  curl -fsSL "$url/$asset" -o "$tmp/$asset" 2>/dev/null && curl -fsSL "$url/SHA256SUMS" -o "$tmp/SHA256SUMS" 2>/dev/null
 }
 
 verify_download() {

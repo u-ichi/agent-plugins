@@ -23,6 +23,11 @@
       "description": "自分の GitHub の設定リポジトリの main の内容を、Claude Projects のプロジェクト指示とスレッドに自動で適用し続ける plugin。ルート・プロジェクトグループ・プロジェクトの AGENTS.md を順につないで毎時プロジェクト指示に入れる（初期設定をしたプロジェクトだけ）。スレッドの途中でプロジェクト指示や skill が変わったら、そのスレッドに変更後の中身を入れる。compact でプロジェクト指示と読んだ skill の中身が要約に置き換わったら、元の中身を入れ直し、付け直されなかった skill は Skill ツールで呼び直すよう求める（初期設定が無くても動く）。"
     },
     {
+      "name": "orca-projects",
+      "source": "./plugins/orca-projects",
+      "description": "ローカルの Orca 上で Claude Projects と同じプロジェクト運営（コーディネーター Bot と目的別スレッドの分業、4 エージェント claude・codex・antigravity・pi の起動と連絡、件名・チェックリスト管理、600 秒超ターンの完了監視、時刻指定の再開予約）を提供する CLI・stdio MCP サーバー・常駐デーモン。"
+    },
+    {
       "name": "projects-core2",
       "source": "./plugins/projects-core2",
       "description": "設定リポジトリの main の内容を、Claude Projects と Orca（orca-projects）のプロジェクト指示・スレッド（claude・codex・agy・pi）へ自動で反映し続ける plugin。階層ごとの AGENTS.md（および環境別の AGENTS.claude.md・AGENTS.orca.md）を連結して上限を検査し、スレッド実行中のプロジェクト指示や skill の更新と compact 後の復元を行う。"

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "orca-projects",
+  "description": "ローカルの Orca 上で Claude Projects と同じプロジェクト運営（コーディネーター Bot と目的別スレッドの分業、4 エージェント claude・codex・antigravity・pi の起動と連絡、件名・チェックリスト管理、600 秒超ターンの完了監視、時刻指定の再開予約）を提供する CLI・stdio MCP サーバー・常駐デーモン。",
+  "author": {
+    "name": "u-ichi"
+  },
+  "homepage": "https://github.com/u-ichi/agent-plugins",
+  "repository": "https://github.com/u-ichi/agent-plugins",
+  "license": "MIT",
+  "keywords": ["orca", "claude-projects", "mcp", "codex", "antigravity", "pi", "orchestration"]
+}

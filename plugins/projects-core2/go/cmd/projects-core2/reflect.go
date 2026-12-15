@@ -109,15 +109,33 @@ func configuredOrcaMaxBytes() int {
 }
 
 func orcaProjectsBin() (string, bool) {
-	bin := strings.TrimSpace(os.Getenv("ORCA_PROJECTS_BIN"))
-	if bin == "" {
-		bin = "orca-projects"
+	if env := strings.TrimSpace(os.Getenv("ORCA_PROJECTS_BIN")); env != "" {
+		if resolved, err := exec.LookPath(env); err == nil {
+			return resolved, true
+		}
+		if st, err := os.Stat(env); err == nil && !st.IsDir() {
+			return env, true
+		}
 	}
-	resolved, err := exec.LookPath(bin)
-	if err != nil {
-		return "", false
+	if resolved, err := exec.LookPath("orca-projects"); err == nil {
+		return resolved, true
 	}
-	return resolved, true
+	var candidates []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, filepath.Join(home, ".local", "bin", "orca-projects"))
+	}
+	if pluginRoot := strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_ROOT")); pluginRoot != "" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(pluginRoot), "orca-projects", "tools", "orca-projects"))
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "orca-projects"))
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c, true
+		}
+	}
+	return "", false
 }
 
 func runOrcaProjectsUpdate(bin, orcaProject, instructionsFile, repoDir, sha string) error {

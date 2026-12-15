@@ -1,0 +1,542 @@
+package service_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/u-ichi/orca-projects/internal/binding"
+	"github.com/u-ichi/orca-projects/internal/orcacli"
+	"github.com/u-ichi/orca-projects/internal/service"
+	"github.com/u-ichi/orca-projects/internal/store"
+)
+
+type testHarness struct {
+	svc        *service.Service
+	storeRoot  string
+	botsDir    string
+	reposRoot  string
+	configRepo string
+	targetRepo string
+	orcaState  string
+	orcaLog    string
+	now        time.Time
+}
+
+func setupHarness(t *testing.T) *testHarness {
+	t.Helper()
+	tmp := t.TempDir()
+	storeRoot := filepath.Join(tmp, "store")
+	botsDir := filepath.Join(tmp, "bots")
+	reposRoot := filepath.Join(tmp, "projects")
+	orcaState := filepath.Join(tmp, "mock-orca-state.json")
+	orcaLog := filepath.Join(tmp, "mock-orca-calls.jsonl")
+
+	t.Setenv("ORCA_PROJECTS_DIR", storeRoot)
+	t.Setenv("PROJECTS_CORE2_BINDINGS_DIR", "")
+	t.Setenv("ORCA_BOTS_DIR", botsDir)
+	t.Setenv("ORCA_PROJECTS_REPOS_ROOT", reposRoot)
+
+	if err := os.MkdirAll(filepath.Join(botsDir, "coordinator"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(reposRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create mock config repo with plugins/thread-conduct/skills/coordinator-rules/SKILL.md.
+	configRepo := filepath.Join(reposRoot, "projects-core-config")
+	skillFile := filepath.Join(configRepo, "plugins", "thread-conduct", "skills", "coordinator-rules", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillFile), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillFile, []byte("---\nname: coordinator-rules\ndescription: test\n---\n# Coordinator Rules\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a real local git repository as targetRepo ("tazuna") to verify isolated worktree cloning.
+	targetRepo := filepath.Join(reposRoot, "tazuna")
+	if err := os.MkdirAll(targetRepo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, targetRepo, "git", "init", "-b", "main")
+	runCmd(t, targetRepo, "git", "config", "user.email", "test@example.com")
+	runCmd(t, targetRepo, "git", "config", "user.name", "Test")
+	runCmd(t, targetRepo, "git", "remote", "add", "origin", "https://github.com/u-ichi/tazuna.git")
+	if err := os.WriteFile(filepath.Join(targetRepo, "README.md"), []byte("# tazuna\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, targetRepo, "git", "add", "README.md")
+	runCmd(t, targetRepo, "git", "commit", "-m", "initial")
+
+	// Write mock orca CLI script in Python3 for accurate JSON output and body-file capture.
+	if err := os.WriteFile(orcaState, []byte(`{"agents":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mockBin := filepath.Join(tmp, "mock-orca")
+	script := fmt.Sprintf(`#!/usr/bin/env python3
+import json, os, sys, uuid
+
+STATE_PATH = %q
+LOG_PATH = %q
+
+args = sys.argv[1:]
+entry = {"args": args}
+if "--body-file" in args:
+    idx = args.index("--body-file")
+    if idx + 1 < len(args) and os.path.exists(args[idx + 1]):
+        with open(args[idx + 1], "r", encoding="utf-8") as bf:
+            entry["body"] = bf.read()
+with open(LOG_PATH, "a", encoding="utf-8") as lf:
+    lf.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+with open(STATE_PATH, "r", encoding="utf-8") as sf:
+    state = json.load(sf)
+
+def save_state():
+    with open(STATE_PATH, "w", encoding="utf-8") as sf:
+        json.dump(state, sf)
+
+if args[:2] == ["agent", "launch"]:
+    agent = args[args.index("--agent") + 1]
+    wt = args[args.index("--worktree") + 1] if "--worktree" in args else ""
+    prompt = args[args.index("--prompt") + 1] if "--prompt" in args else ""
+    sid = "sess-" + agent + "-" + uuid.uuid4().hex[:8]
+    st = "working" if prompt else "waiting"
+    state["agents"].append({
+        "orcaSessionId": sid,
+        "kind": "chat",
+        "agent": agent,
+        "state": st,
+        "worktreeId": wt,
+        "title": agent,
+        "lastAssistantMessage": "",
+        "updatedAt": 1797200000000,
+    })
+    save_state()
+    print(json.dumps({
+        "ok": True,
+        "result": {
+            "orcaSessionId": sid,
+            "outcome": {"kind": "chat", "handle": "orca_session_id:" + sid},
+        }
+    }))
+elif args[:2] == ["chat", "rename"]:
+    sid = args[args.index("--session") + 1]
+    name = args[args.index("--name") + 1]
+    for a in state["agents"]:
+        if a["orcaSessionId"] == sid:
+            a["title"] = name
+    save_state()
+    print(json.dumps({"ok": True, "result": {"session": sid, "name": name}}))
+elif args[:2] == ["agent", "list"]:
+    print(json.dumps({"ok": True, "result": {"agents": state["agents"]}}))
+elif args[:2] == ["agent", "show"]:
+    sid = args[2].replace("orca_session_id:", "")
+    found = next((a for a in state["agents"] if a["orcaSessionId"] == sid), None)
+    if not found:
+        print(json.dumps({"ok": False, "error": {"message": "not found"}}))
+        sys.exit(1)
+    print(json.dumps({"ok": True, "result": found}))
+elif args[:2] == ["agent", "read"]:
+    sid = args[2].replace("orca_session_id:", "")
+    found = next((a for a in state["agents"] if a["orcaSessionId"] == sid), None)
+    st = found["state"] if found else "done"
+    msg = found.get("lastAssistantMessage") or "ok"
+    print(json.dumps({"ok": True, "result": {"state": st, "entries": [{"role": "assistant", "text": msg}]}}))
+elif args[:2] == ["orchestration", "send"]:
+    mid = "msg_" + uuid.uuid4().hex[:10]
+    print(json.dumps({"ok": True, "result": {"id": mid}}))
+elif args[:3] == ["bot", "tools", "add"]:
+    print(json.dumps({"ok": True, "result": {"added": True}}))
+else:
+    print(json.dumps({"ok": True, "result": {}}))
+`, orcaState, orcaLog)
+	if err := os.WriteFile(mockBin, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(storeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(st, orcacli.NewClient(mockBin))
+	svc.OrcaBotsDir = botsDir
+	svc.ProjectsRoot = reposRoot
+	baseTime := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	h := &testHarness{
+		svc:        svc,
+		storeRoot:  storeRoot,
+		botsDir:    botsDir,
+		reposRoot:  reposRoot,
+		configRepo: configRepo,
+		targetRepo: targetRepo,
+		orcaState:  orcaState,
+		orcaLog:    orcaLog,
+		now:        baseTime,
+	}
+	svc.Now = func() time.Time { return h.now }
+	return h
+}
+
+func runCmd(t *testing.T, dir, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %v failed: %v\n%s", name, args, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (h *testHarness) readLogs(t *testing.T) []map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(h.orcaLog)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, m)
+	}
+	return rows
+}
+
+func (h *testHarness) setLiveAgentState(t *testing.T, sessionID, state, lastMsg string) {
+	t.Helper()
+	raw, err := os.ReadFile(h.orcaState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Agents []map[string]any `json:"agents"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range doc.Agents {
+		if a["orcaSessionId"] == sessionID {
+			a["state"] = state
+			a["lastAssistantMessage"] = lastMsg
+		}
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.orcaState, out, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFourAgentsCoordinatorAndThreads(t *testing.T) {
+	h := setupHarness(t)
+	ctx := context.Background()
+
+	proj, err := h.svc.ProjectCreate(ctx, service.CreateProjectParams{
+		Name:               "dashboard",
+		Title:              "タスク管理",
+		ConfigRepo:         "u-ichi/projects-core-config",
+		ConfigProjectDir:   "projects/dashboard",
+		ConfigRepoDir:      h.configRepo,
+		BotName:            "coordinator",
+		CoordinatorAgent:   "agy",
+		DefaultThreadAgent: "codex",
+		DefaultRepo:        "tazuna",
+		Instructions:       "# 初期指示 v1\n原文: u-ichi/projects-core-config@1111111（AGENTS.md）\n",
+		SHA:                "1111111",
+		MCPServers: []store.MCPServerSpec{
+			{Name: "orca-projects", Target: "orca-projects mcp"},
+			{Name: "tazuna", Target: "https://tazuna.u-kt.com/mcp"},
+		},
+		RegisterBotTools: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proj.URI != "orca://project/dashboard" {
+		t.Fatalf("unexpected project URI: %s", proj.URI)
+	}
+	if proj.CoordinatorAgent != "antigravity" || proj.DefaultThreadAgent != "codex" {
+		t.Fatalf("agent normalization mismatch: coord=%s thread=%s", proj.CoordinatorAgent, proj.DefaultThreadAgent)
+	}
+
+	// Verify skill sync and bot worktree binding.
+	syncedSkill := filepath.Join(proj.SkillsRoot, "coordinator-rules", "SKILL.md")
+	if _, err := os.Stat(syncedSkill); err != nil {
+		t.Fatalf("expected synced skill at %s: %v", syncedSkill, err)
+	}
+	botBind, err := binding.Lookup(h.storeRoot, filepath.Join(h.botsDir, "coordinator"))
+	if err != nil || botBind == nil {
+		t.Fatalf("expected bot directory binding: err=%v bind=%v", err, botBind)
+	}
+	soulBytes, err := os.ReadFile(filepath.Join(h.botsDir, "coordinator", "SOUL.md"))
+	if err != nil || !strings.Contains(string(soulBytes), "orca://project/dashboard") || !strings.Contains(string(soulBytes), proj.InstructionsPath) {
+		t.Fatalf("expected bot SOUL.md managed context, got %q err=%v", string(soulBytes), err)
+	}
+
+	// Launch 4 threads, one for each required agent: claude, codex, agy (-> antigravity), pi.
+	cases := []struct {
+		input string
+		want  string
+	}{
+		{"claude", "claude"},
+		{"codex", "codex"},
+		{"agy", "antigravity"},
+		{"pi", "pi"},
+	}
+	for i, tc := range cases {
+		th, err := h.svc.ThreadStart(ctx, service.StartThreadParams{
+			Project:      "dashboard",
+			Title:        fmt.Sprintf("Agent %s 検証 %d", tc.input, i),
+			StatusPrefix: "[進行中]",
+			Goal:         "4エージェントすべてで作業ツリー分離と指示紐付けが動く",
+			Agent:        tc.input,
+			Prompt:       "テストを実行する",
+		})
+		if err != nil {
+			t.Fatalf("ThreadStart(%s): %v", tc.input, err)
+		}
+		if th.Agent != tc.want {
+			t.Fatalf("thread agent = %q, want %q", th.Agent, tc.want)
+		}
+		if !strings.HasPrefix(th.URI, "orca://project/dashboard/thread/") {
+			t.Fatalf("unexpected thread URI: %s", th.URI)
+		}
+		// Worktree itself must have zero untracked files (binding lives outside worktree!).
+		wtStatus := runCmd(t, th.WorktreePath, "git", "status", "--porcelain")
+		if wtStatus != "" {
+			t.Fatalf("worktree %s is dirty after ThreadStart:\n%s", th.WorktreePath, wtStatus)
+		}
+		// Subdirectory lookup resolves the project binding.
+		subDir := filepath.Join(th.WorktreePath, "src", "nested")
+		if err := os.MkdirAll(subDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		wb, err := binding.Lookup(h.storeRoot, subDir)
+		if err != nil || wb == nil || wb.Project != "dashboard" || wb.InstructionsPath != proj.InstructionsPath {
+			t.Fatalf("subdirectory binding lookup failed: wb=%+v err=%v", wb, err)
+		}
+	}
+
+	// Main clone must have zero tracked modifications or untracked files outside .claude/worktrees.
+	mainBranch := runCmd(t, h.targetRepo, "git", "rev-parse", "--abbrev-ref", "HEAD")
+	if mainBranch != "main" {
+		t.Fatalf("main clone branch changed to %s", mainBranch)
+	}
+	mainTrackedDiff := runCmd(t, h.targetRepo, "git", "status", "--porcelain", "--untracked-files=no")
+	if mainTrackedDiff != "" {
+		t.Fatalf("main clone tracked files modified:\n%s", mainTrackedDiff)
+	}
+
+	// Update project settings (simulating projects-core2 reflect) and confirm updated instructions file is immediately visible to all bound threads.
+	nextFile := filepath.Join(t.TempDir(), "next.md")
+	const v2Text = "# 更新指示 v2\n原文: u-ichi/projects-core-config@2222222（AGENTS.md）\n"
+	if err := os.WriteFile(nextFile, []byte(v2Text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	updatedProj, err := h.svc.ProjectUpdateSettings(ctx, service.UpdateProjectParams{
+		Name:             "dashboard",
+		InstructionsFile: nextFile,
+		ConfigRepoDir:    h.configRepo,
+		SHA:              "2222222",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedProj.AppliedSHA != "2222222" {
+		t.Fatalf("applied_sha = %q, want 2222222", updatedProj.AppliedSHA)
+	}
+	gotInst, err := os.ReadFile(botBind.InstructionsPath)
+	if err != nil || string(gotInst) != v2Text {
+		t.Fatalf("updated instructions mismatch: %q (err=%v)", string(gotInst), err)
+	}
+}
+
+func TestLifecycleLongTurnWatchAndWakeups(t *testing.T) {
+	h := setupHarness(t)
+	ctx := context.Background()
+
+	if _, err := h.svc.ProjectCreate(ctx, service.CreateProjectParams{
+		Name:               "dashboard",
+		Title:              "タスク管理",
+		BotName:            "coordinator",
+		CoordinatorAgent:   "claude",
+		DefaultThreadAgent: "pi",
+		DefaultRepo:        "tazuna",
+		Instructions:       "# 指示\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	th, err := h.svc.ThreadStart(ctx, service.StartThreadParams{
+		Project: "dashboard",
+		Title:   "長時間ビルドと再開予約",
+		Prompt:  "フルビルドを回す",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.State != "working" {
+		t.Fatalf("expected working state, got %s", th.State)
+	}
+
+	// Rename & checklist & message.
+	renamed, err := h.svc.ThreadRename(ctx, service.RenameThreadParams{
+		Thread:          th.URI,
+		Title:           "長時間ビルドと再開予約",
+		StatusPrefix:    "[CI待ち]",
+		HasStatusPrefix: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.DisplayTitle != "[CI待ち] 長時間ビルドと再開予約" {
+		t.Fatalf("unexpected display title: %q", renamed.DisplayTitle)
+	}
+
+	checked, err := h.svc.ThreadChecklist(service.ChecklistThreadParams{
+		Thread:  th.URI,
+		Goal:    "CI を通して報告する",
+		HasGoal: true,
+		Checklist: []store.ChecklistItem{
+			{ID: "1", Title: "実装とテスト", Status: "done"},
+			{ID: "2", Title: "CI 通過確認", Status: "in_progress"},
+		},
+	})
+	if err != nil || len(checked.Checklist) != 2 {
+		t.Fatalf("checklist failed: %+v err=%v", checked, err)
+	}
+
+	// Advance clock by 750 seconds (> 600s threshold) and transition mock Orca session to "done".
+	h.now = h.now.Add(750 * time.Second)
+	h.setLiveAgentState(t, th.OrcaSessionID, "done", "全検査が完了し PR を作成しました。")
+
+	rep, err := h.svc.RunDaemonTick(ctx, service.TickOptions{LongTurnThreshold: 600 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Events) != 1 {
+		t.Fatalf("expected 1 watch event, got %+v", rep)
+	}
+	ev := rep.Events[0]
+	if ev.Kind != "thread_turn_completed" || !ev.LongTurn || ev.DurationSec < 750 || ev.NotifiedBot != "coordinator" {
+		t.Fatalf("unexpected long-turn event: %+v", ev)
+	}
+
+	// Second tick with unchanged state must not send duplicate notifications.
+	rep2, err := h.svc.RunDaemonTick(ctx, service.TickOptions{LongTurnThreshold: 600 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep2.Events) != 0 {
+		t.Fatalf("expected 0 duplicate events on second tick, got %+v", rep2.Events)
+	}
+
+	// Schedule 3 wakeups: 1 coordinator due at +10m, 1 thread due at +10m, 1 cancelled.
+	dueAt := h.now.Add(10 * time.Minute).Format(time.RFC3339)
+	wCoord, err := h.svc.ScheduleWakeup(service.ScheduleWakeupParams{
+		Project:    "dashboard",
+		TargetKind: "coordinator",
+		WakeAt:     dueAt,
+		Subject:    "デプロイ結果確認",
+		Message:    "デプロイの状態を確認してください",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wThread, err := h.svc.ScheduleWakeup(service.ScheduleWakeupParams{
+		Thread:  th.URI,
+		WakeAt:  dueAt,
+		Subject: "CI 再チェック",
+		Message: "CI が完了したか確認してください",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wCancel, err := h.svc.ScheduleWakeup(service.ScheduleWakeupParams{
+		Project: "dashboard",
+		WakeAt:  dueAt,
+		Message: "キャンセル対象",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.CancelWakeup(wCancel.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before dueAt: nothing fires.
+	h.now = h.now.Add(5 * time.Minute)
+	repEarly, err := h.svc.RunDaemonTick(ctx, service.TickOptions{})
+	if err != nil || repEarly.FiredWakeups != 0 {
+		t.Fatalf("expected 0 fired before dueAt, got %+v err=%v", repEarly, err)
+	}
+
+	// At dueAt: 2 wakeups fire!
+	h.now = h.now.Add(5 * time.Minute)
+	repDue, err := h.svc.RunDaemonTick(ctx, service.TickOptions{})
+	if err != nil || repDue.FiredWakeups != 2 {
+		t.Fatalf("expected 2 fired wakeups at dueAt, got %+v err=%v", repDue, err)
+	}
+	firedList, err := h.svc.ListWakeups("dashboard", "fired")
+	if err != nil || len(firedList) != 2 {
+		t.Fatalf("expected 2 fired wakeups in ledger, got %+v err=%v", firedList, err)
+	}
+	_ = wCoord
+	_ = wThread
+
+	// Verify thread message and close with unbind.
+	mailRes, _, err := h.svc.ThreadMessage(ctx, service.MessageThreadParams{
+		Thread:  th.URI,
+		Message: "最後の確認をお願いします",
+	})
+	if err != nil || !strings.HasPrefix(mailRes.MessageID, "msg_") {
+		t.Fatalf("ThreadMessage failed: %+v err=%v", mailRes, err)
+	}
+
+	readRes, err := h.svc.ThreadRead(ctx, "", th.URI, 10, true)
+	if err != nil || readRes.Read == nil {
+		t.Fatalf("ThreadRead failed: %+v err=%v", readRes, err)
+	}
+
+	closed, err := h.svc.ThreadClose(service.CloseThreadParams{
+		Thread: th.URI,
+		Unbind: true,
+	})
+	if err != nil || closed.State != "closed" {
+		t.Fatalf("ThreadClose failed: %+v err=%v", closed, err)
+	}
+	if wb, _ := binding.Lookup(h.storeRoot, th.WorktreePath); wb != nil {
+		t.Fatalf("expected binding to be removed on close --unbind, got %+v", wb)
+	}
+
+	// Confirm mock orca CLI received orchestration send bodies intact.
+	logs := h.readLogs(t)
+	foundFollowup := false
+	for _, row := range logs {
+		if row["body"] == "最後の確認をお願いします" {
+			foundFollowup = true
+		}
+	}
+	if !foundFollowup {
+		t.Fatalf("expected orchestration send body in logs, got %d log entries", len(logs))
+	}
+}

@@ -1,0 +1,109 @@
+package mcpserver_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/u-ichi/orca-projects/internal/mcpserver"
+	"github.com/u-ichi/orca-projects/internal/orcacli"
+	"github.com/u-ichi/orca-projects/internal/service"
+	"github.com/u-ichi/orca-projects/internal/store"
+)
+
+func TestMCPServerLineAndContentLength(t *testing.T) {
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mockOrca := filepath.Join(tmp, "mock-orca.sh")
+	if err := os.WriteFile(mockOrca, []byte("#!/bin/sh\necho '{\"ok\":true,\"result\":{\"orcaSessionId\":\"sess-mcp-1\",\"outcome\":{\"kind\":\"chat\",\"handle\":\"orca_session_id:sess-mcp-1\"}}}'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(st, orcacli.NewClient(mockOrca))
+	srv := &mcpserver.Server{Svc: svc}
+
+	// 1. Test newline-delimited JSON framing (used by modern MCP stdio clients).
+	var lineIn bytes.Buffer
+	lineIn.WriteString(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}` + "\n")
+	lineIn.WriteString(`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n")
+	lineIn.WriteString(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n")
+	lineIn.WriteString(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_create","arguments":{"project":"dashboard","title":"タスク管理","coordinator_agent":"pi","default_thread_agent":"agy"}}}` + "\n")
+	wtDir := filepath.Join(tmp, "wt-agy")
+	lineIn.WriteString(fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"thread_start","arguments":{"project":"dashboard","title":"MCP スレッド","agent":"agy","worktree_path":%q,"prompt":"調査する"}}}`, wtDir) + "\n")
+
+	var lineOut bytes.Buffer
+	if err := srv.Serve(context.Background(), &lineIn, &lineOut); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(lineOut.String()), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 JSON-RPC responses, got %d:\n%s", len(lines), lineOut.String())
+	}
+
+	var toolsResp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &toolsResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(toolsResp.Result.Tools) != 14 {
+		t.Fatalf("expected 14 MCP tools, got %d", len(toolsResp.Result.Tools))
+	}
+
+	var threadResp struct {
+		Result struct {
+			IsError           bool               `json:"isError"`
+			StructuredContent store.ThreadRecord `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[3]), &threadResp); err != nil {
+		t.Fatal(err)
+	}
+	if threadResp.Result.IsError || threadResp.Result.StructuredContent.Agent != "antigravity" {
+		t.Fatalf("unexpected thread_start MCP response: %s", lines[3])
+	}
+
+	// 2. Test Content-Length framing (LSP/legacy MCP stdio framing).
+	reqBody := `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"project_get","arguments":{"project":"dashboard"}}}`
+	clInput := fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(reqBody), reqBody)
+	var clOut bytes.Buffer
+	if err := srv.Serve(context.Background(), strings.NewReader(clInput), &clOut); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(&clOut)
+	hdr, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(hdr, "Content-Length:") {
+		t.Fatalf("expected Content-Length header, got %q", hdr)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(hdr, "Content-Length:")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, n)
+	if _, err := io.ReadFull(reader, payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), `"orca://project/dashboard"`) {
+		t.Fatalf("unexpected Content-Length response payload: %s", string(payload))
+	}
+}
