@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/u-ichi/orca-projects/internal/agents"
@@ -170,10 +171,15 @@ type ChecklistThreadParams struct {
 }
 
 type CloseThreadParams struct {
-	Project        string
-	Thread         string
-	Unbind         bool
-	RemoveWorktree bool
+	Project            string
+	Thread             string
+	Unbind             bool
+	KeepBinding        bool
+	RemoveWorktree     bool
+	KeepWorktree       bool
+	Force              bool
+	CallerCWD          string
+	SkipAsyncSelfClose bool
 }
 
 type CurrentThreadParams struct {
@@ -751,7 +757,7 @@ func (svc *Service) bindBotAndActiveThreadsUnlocked(rec *store.ProjectRecord) er
 			continue
 		}
 		if st, err := os.Stat(th.WorktreePath); err == nil && st.IsDir() {
-			instBundlePath, iErr := svc.writeThreadInstanceBundle(rec, th.ID, store.ThreadURI(rec.Name, th.ID), threadBundleContent)
+			instBundlePath, iErr := svc.writeThreadInstanceBundle(rec, th.ID, store.ThreadURI(rec.Name, th.ID), th.DisplayTitle, threadBundleContent)
 			if iErr != nil {
 				return iErr
 			}
@@ -925,6 +931,7 @@ func syncBotSoulContext(botDir string, rec *store.ProjectRecord, coordBundlePath
 	blockBuilder.WriteString("## プロジェクト運営コンテキスト（orca-projects 管理・事前結合済み）\n\n")
 	fmt.Fprintf(&blockBuilder, "- 対象プロジェクト: `%s` (`%s`)\n", title, rec.URI)
 	blockBuilder.WriteString("- 役割: プロジェクト全体のコーディネーター（PdM）。開発や調査の実作業は自分で抱え込まず、`orca-projects` MCP の `thread_start` で専用作業ツリーのスレッド（`claude`・`codex`・`antigravity`・`pi`）を起動して任せる。\n")
+	blockBuilder.WriteString("- tazuna カンバン即時連携: `thread_start` でスレッドを起動したら、同じ応答内で直ちに `tazuna` MCP の `put_thread_state`（`thread_url` に返却された `uri`、`title` に `display_title`、`next=\"claude\"`、対象カードがある場合は `cards` も指定）を呼び、`tazuna` の「実行中」へ即座に登録する。コーディネーターから `thread_close` でスレッドを閉じるときも、先に `tazuna` MCP の `put_thread_state`（`next=\"closed\"`）を呼ぶ。\n")
 	fmt.Fprintf(&blockBuilder, "- 事前結合ルール: 下にプロジェクト指示、`coordinator-rules`、`orca-coordinator`、`poteto-mode` がすべて展開済みのため、会話開始時に `%s` や `%s` や `coordinator-rules` を Read したり `find ~/.claude/plugins` を実行したりする必要は一切ない。直ちに `orca-projects` MCP ツールを呼び出して応答せよ。他の個別 skill が必要なときだけ `%s/<skill名>/SKILL.md` を Read する。\n\n", rec.InstructionsPath, coordBundlePath, rec.SkillsRoot)
 	if strings.TrimSpace(coordBundleContent) != "" {
 		blockBuilder.WriteString(strings.TrimSpace(coordBundleContent) + "\n")
@@ -956,7 +963,7 @@ func syncBotSoulContext(botDir string, rec *store.ProjectRecord, coordBundlePath
 	return store.WriteBytesAtomic(soulPath, []byte(updated), 0644)
 }
 
-func (svc *Service) writeThreadInstanceBundle(proj *store.ProjectRecord, threadID, threadURI, threadBundleContent string) (string, error) {
+func (svc *Service) writeThreadInstanceBundle(proj *store.ProjectRecord, threadID, threadURI, threadTitle, threadBundleContent string) (string, error) {
 	if strings.TrimSpace(threadBundleContent) == "" {
 		bundlePath := svc.Store.ThreadBundleFile(proj.Name)
 		if raw, err := os.ReadFile(bundlePath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
@@ -965,16 +972,22 @@ func (svc *Service) writeThreadInstanceBundle(proj *store.ProjectRecord, threadI
 			threadBundleContent = string(rawInst)
 		}
 	}
+	cleanTitle := strings.TrimSpace(threadTitle)
+	if cleanTitle == "" {
+		cleanTitle = threadID
+	}
 	var out strings.Builder
 	out.WriteString("<!-- orca-projects per-thread context -->\n")
+	fmt.Fprintf(&out, "このスレッドの URL は %s です。作業を始めるなら、ほかのツールより先に同じ応答で tazuna MCP の put_thread_state（thread_url=%q、title=%q、next=\"claude\"）を呼んで「実行中」に登録してください。ターンを終える前に、必ず tazuna MCP の put_thread_state（thread_url=%q、title=%q）で next を \"owner\"（waiting_for に待つ内容を記載）・\"external\"（check_at 必須）・\"closed\" のいずれかに更新してください。利用者からスレッドを閉じるよう指示されたときは、先に tazuna MCP の put_thread_state（thread_url=%q、title=%q、next=\"closed\"）を呼び、最後に orca-projects MCP の thread_close（thread=%q）を呼んで簡潔に完了を伝えてください（Orca 上のセッションと作業ツリーが自動で閉じられます）。\n\n", threadURI, threadURI, cleanTitle, threadURI, cleanTitle, threadURI, cleanTitle, threadURI)
 	fmt.Fprintf(&out, "- project: `%s` (`%s`)\n", proj.Name, proj.URI)
 	if proj.Title != "" {
 		fmt.Fprintf(&out, "- project_title: `%s`\n", proj.Title)
 	}
 	fmt.Fprintf(&out, "- thread_id: `%s`\n", threadID)
 	fmt.Fprintf(&out, "- thread_uri: `%s`\n", threadURI)
+	fmt.Fprintf(&out, "- thread_title: `%s`\n", cleanTitle)
 	fmt.Fprintf(&out, "- skills_root: `%s`\n", proj.SkillsRoot)
-	out.WriteString("- 応答ルール: 内部 skill 名・playbook 名・原則名やルールファイルを読み取る旨の途中実況はチャット画面に出力せず、作業結果と結論だけを簡潔に出力してください。`orca-projects` と `tazuna`（`put_thread_state` の `thread_url`）への状態記録には上記の `thread_uri` を使ってください。\n\n")
+	out.WriteString("- 応答ルール: 内部 skill 名・playbook 名・原則名やルールファイルを読み取る旨の途中実況はチャット画面に出力せず、作業結果と結論だけを簡潔に出力してください。\n\n")
 	out.WriteString(strings.TrimSpace(threadBundleContent))
 	out.WriteByte('\n')
 
@@ -1178,8 +1191,9 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 		wtPath = absWT
 	}
 
+	displayTitle := store.ComposeDisplayTitle(p.StatusPrefix, p.Title)
 	threadURI := store.ThreadURI(proj.Name, threadID)
-	threadInstPath, err := svc.writeThreadInstanceBundle(proj, threadID, threadURI, "")
+	threadInstPath, err := svc.writeThreadInstanceBundle(proj, threadID, threadURI, displayTitle, "")
 	if err != nil {
 		return nil, fmt.Errorf("write thread bundle: %w", err)
 	}
@@ -1188,7 +1202,6 @@ func (svc *Service) ThreadStart(ctx context.Context, p StartThreadParams) (*stor
 		return nil, fmt.Errorf("bind worktree: %w", err)
 	}
 
-	displayTitle := store.ComposeDisplayTitle(p.StatusPrefix, p.Title)
 	now := svc.nowRFC3339()
 	state := "waiting"
 	var sessionID, handle string
@@ -1664,11 +1677,158 @@ func (svc *Service) ThreadCurrent(p CurrentThreadParams) (*CurrentThreadResponse
 	return resp, nil
 }
 
+func hasUnpushedCommitsInWorktree(ctx context.Context, wtPath string) (bool, error) {
+	if strings.TrimSpace(wtPath) == "" {
+		return false, nil
+	}
+	if _, err := os.Lstat(filepath.Join(wtPath, ".git")); err != nil {
+		return false, nil
+	}
+	remotes, err := runGit(ctx, wtPath, "remote")
+	if err != nil || strings.TrimSpace(remotes) == "" {
+		return false, nil
+	}
+	remoteRefs, err := runGit(ctx, wtPath, "for-each-ref", "--format=%(refname)", "refs/remotes")
+	if err != nil || strings.TrimSpace(remoteRefs) == "" {
+		return false, nil
+	}
+	countStr, err := runGit(ctx, wtPath, "rev-list", "--count", "HEAD", "--not", "--remotes")
+	if err != nil {
+		return false, nil
+	}
+	return strings.TrimSpace(countStr) != "" && strings.TrimSpace(countStr) != "0", nil
+}
+
+func isPathInsideWorktree(callerCWD, wtPath string) bool {
+	if strings.TrimSpace(callerCWD) == "" || strings.TrimSpace(wtPath) == "" {
+		return false
+	}
+	canonCaller, err1 := binding.CanonicalPath(callerCWD)
+	canonWT, err2 := binding.CanonicalPath(wtPath)
+	if err1 != nil || err2 != nil || canonCaller == "" || canonWT == "" {
+		return false
+	}
+	return canonCaller == canonWT || strings.HasPrefix(canonCaller, canonWT+string(filepath.Separator))
+}
+
+func spawnDetachedCompleteClose(storeRoot, project, threadID string, delayMS int) error {
+	exe, err := os.Executable()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return errors.New("cannot resolve current executable for detached close")
+	}
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer devNull.Close()
+
+	cmd := exec.Command(exe, "thread", "complete-close", "--project", project, "--thread", threadID, "--delay-ms", fmt.Sprint(delayMS))
+	env := os.Environ()
+	if strings.TrimSpace(storeRoot) != "" {
+		env = append(env, "ORCA_PROJECTS_DIR="+storeRoot)
+	}
+	cmd.Env = env
+	if home := binding.HomeDir(); home != "" {
+		cmd.Dir = home
+	} else {
+		cmd.Dir = os.TempDir()
+	}
+	cmd.Stdin = devNull
+	cmd.Stdout = devNull
+	cmd.Stderr = devNull
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
+}
+
+func (svc *Service) CompletePendingClose(ctx context.Context, projectHint, threadOrURI string) (*store.ThreadRecord, error) {
+	proj, id, err := store.ResolveThreadRef(projectHint, threadOrURI)
+	if err != nil {
+		return nil, err
+	}
+	var rec *store.ThreadRecord
+	if err := svc.Store.WithLock(func() error {
+		t, gErr := svc.Store.GetThreadUnlocked(proj, id)
+		rec = t
+		return gErr
+	}); err != nil {
+		return nil, err
+	}
+	wtPath := strings.TrimSpace(rec.WorktreePath)
+	var rmErr error
+	if wtPath != "" {
+		if _, statErr := os.Stat(wtPath); statErr == nil {
+			rmErr = svc.Orca.WorktreeRemove(ctx, wtPath, true, true)
+			if rmErr != nil {
+				if _, afterStat := os.Stat(wtPath); errors.Is(afterStat, os.ErrNotExist) {
+					rmErr = nil
+				}
+			}
+		}
+	}
+	var updated *store.ThreadRecord
+	saveErr := svc.Store.WithLock(func() error {
+		latest, gErr := svc.Store.GetThreadUnlocked(proj, id)
+		if gErr != nil {
+			return gErr
+		}
+		if rmErr == nil {
+			latest.PendingWorktreeRemove = false
+			latest.WorktreeRemoved = true
+			latest.LastCloseError = ""
+		} else {
+			latest.PendingWorktreeRemove = true
+			latest.LastCloseError = rmErr.Error()
+		}
+		latest.UpdatedAt = svc.nowRFC3339()
+		if sErr := svc.Store.SaveThreadUnlocked(latest); sErr != nil {
+			return sErr
+		}
+		updated = latest
+		return nil
+	})
+	if rmErr != nil {
+		return updated, rmErr
+	}
+	return updated, saveErr
+}
+
 func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error) {
 	proj, id, err := store.ResolveThreadRef(p.Project, p.Thread)
 	if err != nil {
 		return nil, err
 	}
+	unbind := !p.KeepBinding
+	removeWT := !p.KeepWorktree
+
+	var existing *store.ThreadRecord
+	if err := svc.Store.WithLock(func() error {
+		t, gErr := svc.Store.GetThreadUnlocked(proj, id)
+		existing = t
+		return gErr
+	}); err != nil {
+		return nil, err
+	}
+
+	bg := context.Background()
+	wtPath := strings.TrimSpace(existing.WorktreePath)
+	if removeWT && wtPath != "" && !p.Force {
+		if unpushed, uErr := hasUnpushedCommitsInWorktree(bg, wtPath); uErr == nil && unpushed {
+			return nil, fmt.Errorf("worktree %s has unpushed local commits; push the branch first or pass force=true to discard", wtPath)
+		}
+	}
+
+	callerCWD := strings.TrimSpace(p.CallerCWD)
+	if callerCWD == "" {
+		if wd, wdErr := os.Getwd(); wdErr == nil {
+			callerCWD = wd
+		}
+	}
+	selfClosing := removeWT && wtPath != "" && !p.SkipAsyncSelfClose && isPathInsideWorktree(callerCWD, wtPath)
+
 	now := svc.nowRFC3339()
 	var updated *store.ThreadRecord
 	err = svc.Store.WithLock(func() error {
@@ -1677,12 +1837,17 @@ func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error
 			return gErr
 		}
 		rec.State = "closed"
-		rec.ClosedAt = now
+		if rec.ClosedAt == "" {
+			rec.ClosedAt = now
+		}
 		rec.UpdatedAt = now
-		if p.Unbind && rec.WorktreePath != "" {
+		if unbind && rec.WorktreePath != "" {
 			_ = binding.Remove(svc.Store.Root, rec.WorktreePath)
 			_ = os.Remove(svc.Store.ThreadInstanceBundleFile(proj, id))
 			rec.BindingPath = ""
+		}
+		if removeWT && rec.WorktreePath != "" && !rec.WorktreeRemoved {
+			rec.PendingWorktreeRemove = true
 		}
 		if err := svc.Store.SaveThreadUnlocked(rec); err != nil {
 			return err
@@ -1690,15 +1855,24 @@ func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error
 		updated = rec
 		return nil
 	})
-	if err == nil && updated != nil && updated.WorktreePath != "" {
-		bg := context.Background()
-		if p.RemoveWorktree {
-			_ = svc.Orca.WorktreeRemove(bg, updated.WorktreePath, true, true)
-		} else {
-			_ = svc.Orca.WorktreeSet(bg, updated.WorktreePath, "", "completed")
-		}
+	if err != nil || updated == nil || wtPath == "" {
+		return updated, err
 	}
-	return updated, err
+
+	if removeWT {
+		if selfClosing {
+			_ = spawnDetachedCompleteClose(svc.Store.Root, proj, id, 1500)
+			return updated, nil
+		}
+		closedRec, cErr := svc.CompletePendingClose(bg, proj, id)
+		if closedRec != nil {
+			updated = closedRec
+		}
+		_ = cErr
+		return updated, nil
+	}
+	_ = svc.Orca.WorktreeSet(bg, wtPath, "", "completed")
+	return updated, nil
 }
 
 func (svc *Service) ScheduleWakeup(p ScheduleWakeupParams) (*store.WakeupRecord, error) {
@@ -1823,6 +1997,24 @@ func (svc *Service) RunDaemonTick(ctx context.Context, opts TickOptions) (TickRe
 	nowTime := svc.Now().UTC()
 	nowStr := nowTime.Format(time.RFC3339)
 	var report TickReport
+
+	// 0. Complete any deferred worktree removals for closed threads.
+	var pendingClose []store.ThreadRecord
+	_ = svc.Store.WithLock(func() error {
+		all, lErr := svc.Store.ListThreadsUnlocked("", true)
+		if lErr != nil {
+			return lErr
+		}
+		for _, th := range all {
+			if th.State == "closed" && th.PendingWorktreeRemove && !th.WorktreeRemoved {
+				pendingClose = append(pendingClose, th)
+			}
+		}
+		return nil
+	})
+	for _, th := range pendingClose {
+		_, _ = svc.CompletePendingClose(ctx, th.Project, th.ID)
+	}
 
 	// 1. Fire due wakeups.
 	var due []store.WakeupRecord

@@ -35,22 +35,27 @@ func isAntigravityEvent(event object) bool {
 	return hasInv || hasCamelSession
 }
 
+func writeEmptyAntigravityJSON(output io.Writer) int {
+	_, _ = io.WriteString(output, "{}\n")
+	return 0
+}
+
 func runAntigravity(event object, output io.Writer) int {
 	env := buildEnvironment(event)
 	if !env.projects {
-		return 0
+		return writeEmptyAntigravityJSON(output)
 	}
 	source, sourcePath := env.projectSource()
 	if source == "" {
-		return 0
+		return writeEmptyAntigravityJSON(output)
 	}
 	rev := sourceRevisionOrDigest(source)
 	if rev == "" {
-		return 0
+		return writeEmptyAntigravityJSON(output)
 	}
 	stateFile := env.stateFile()
 	if stateFile == "" {
-		return 0
+		return writeEmptyAntigravityJSON(output)
 	}
 	message, _ := editState(stateFile, func(s *state) string {
 		if s.SourceRevision == nil {
@@ -89,6 +94,7 @@ func runAntigravity(event object, output io.Writer) int {
 			TerminationBehavior: "",
 		}
 		_ = json.NewEncoder(output).Encode(resp)
+		return 0
 	}
-	return 0
+	return writeEmptyAntigravityJSON(output)
 }

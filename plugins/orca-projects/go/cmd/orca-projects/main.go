@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/u-ichi/orca-projects/internal/mcpserver"
 	"github.com/u-ichi/orca-projects/internal/orcacli"
@@ -536,20 +537,34 @@ func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error
 
 	case "close":
 		var project, thread string
-		var unbind, removeWorktree, asJSON bool
+		var unbind, removeWorktree, keepBinding, keepWorktree, force, syncSelf, asJSON bool
 		fs.StringVar(&project, "project", "", "")
 		fs.StringVar(&thread, "thread", "", "")
-		fs.BoolVar(&unbind, "unbind", false, "")
-		fs.BoolVar(&removeWorktree, "remove-worktree", false, "")
+		fs.BoolVar(&unbind, "unbind", true, "")
+		fs.BoolVar(&keepBinding, "keep-binding", false, "")
+		fs.BoolVar(&removeWorktree, "remove-worktree", true, "")
+		fs.BoolVar(&keepWorktree, "keep-worktree", false, "")
+		fs.BoolVar(&force, "force", false, "")
+		fs.BoolVar(&syncSelf, "sync", false, "")
 		fs.BoolVar(&asJSON, "json", false, "")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2, err
 		}
+		if !unbind {
+			keepBinding = true
+		}
+		if !removeWorktree {
+			keepWorktree = true
+		}
 		rec, err := svc.ThreadClose(service.CloseThreadParams{
-			Project:        project,
-			Thread:         thread,
-			Unbind:         unbind,
-			RemoveWorktree: removeWorktree,
+			Project:            project,
+			Thread:             thread,
+			Unbind:             !keepBinding,
+			KeepBinding:        keepBinding,
+			RemoveWorktree:     !keepWorktree,
+			KeepWorktree:       keepWorktree,
+			Force:              force,
+			SkipAsyncSelfClose: syncSelf,
 		})
 		if err != nil {
 			return 1, err
@@ -558,6 +573,30 @@ func runThread(ctx context.Context, args []string, stdout io.Writer) (int, error
 			return 0, writeJSON(stdout, rec)
 		}
 		fmt.Fprintf(stdout, "%s\t%s\n", rec.URI, rec.State)
+		return 0, nil
+
+	case "complete-close":
+		var project, thread string
+		var delayMS int
+		var asJSON bool
+		fs.StringVar(&project, "project", "", "")
+		fs.StringVar(&thread, "thread", "", "")
+		fs.IntVar(&delayMS, "delay-ms", 0, "")
+		fs.BoolVar(&asJSON, "json", false, "")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2, err
+		}
+		if delayMS > 0 {
+			time.Sleep(time.Duration(delayMS) * time.Millisecond)
+		}
+		rec, err := svc.CompletePendingClose(ctx, project, thread)
+		if err != nil {
+			return 1, err
+		}
+		if asJSON {
+			return 0, writeJSON(stdout, rec)
+		}
+		fmt.Fprintf(stdout, "%s\t%s\tworktree_removed=%t\n", rec.URI, rec.State, rec.WorktreeRemoved)
 		return 0, nil
 	default:
 		return 2, errors.New("usage: orca-projects thread {start|current|list|read|message|rename|checklist|close}")

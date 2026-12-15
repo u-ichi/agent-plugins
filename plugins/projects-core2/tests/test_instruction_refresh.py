@@ -1370,7 +1370,7 @@ class HookTests(unittest.TestCase):
         self.assertEqual(set(first.keys()), {"injectSteps", "terminationBehavior"})
         self.assertEqual(first["terminationBehavior"], "")
         self.assertIn("Antigravity 初期指示", first["injectSteps"][0]["systemMessage"]["systemMessage"])
-        self.assertIsNone(call_agy(2))
+        self.assertEqual(call_agy(2), {})
 
         self.write(
             current_md,
@@ -1379,7 +1379,7 @@ class HookTests(unittest.TestCase):
         third = call_agy(3)
         self.assertIsNotNone(third)
         self.assertIn("Antigravity 更新指示", third["injectSteps"][0]["systemMessage"]["systemMessage"])
-        self.assertIsNone(call_agy(4))
+        self.assertEqual(call_agy(4), {})
 
     @unittest.skipUnless(shutil.which("node"), "node is required for Pi extension test")
     def test_pi_extension_resolves_go_worktree_binding(self):

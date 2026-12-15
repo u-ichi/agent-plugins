@@ -81,6 +81,44 @@ func TestMCPServerLineAndContentLength(t *testing.T) {
 		t.Fatalf("expected thread_current to return thread URI %s, got %s", threadResp.Result.StructuredContent.URI, lines[4])
 	}
 
+	// 1b. Verify ambient CWD thread detection in initialize.instructions, tools/list descriptions, and default thread_close removal.
+	srvInWT := &mcpserver.Server{Svc: svc, CWD: wtDir}
+	var wtIn, wtOut bytes.Buffer
+	wtIn.WriteString(`{"jsonrpc":"2.0","id":21,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}` + "\n")
+	wtIn.WriteString(`{"jsonrpc":"2.0","id":22,"method":"tools/list"}` + "\n")
+	if err := srvInWT.Serve(context.Background(), &wtIn, &wtOut); err != nil {
+		t.Fatal(err)
+	}
+	wtLines := strings.Split(strings.TrimSpace(wtOut.String()), "\n")
+	if len(wtLines) != 2 {
+		t.Fatalf("expected 2 responses from srvInWT, got %d", len(wtLines))
+	}
+	if !strings.Contains(wtLines[0], threadResp.Result.StructuredContent.URI) || !strings.Contains(wtLines[0], "put_thread_state") {
+		t.Fatalf("expected initialize instructions to embed thread URI and tazuna guidance, got: %s", wtLines[0])
+	}
+	if !strings.Contains(wtLines[1], threadResp.Result.StructuredContent.URI) {
+		t.Fatalf("expected tools/list description to embed ambient thread URI, got: %s", wtLines[1])
+	}
+
+	// Close from external CWD defaults to remove_worktree=true and unbind=true.
+	var closeIn, closeOut bytes.Buffer
+	closeIn.WriteString(fmt.Sprintf(`{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"thread_close","arguments":{"thread":%q}}}`, threadResp.Result.StructuredContent.URI) + "\n")
+	if err := srv.Serve(context.Background(), &closeIn, &closeOut); err != nil {
+		t.Fatal(err)
+	}
+	var closeResp struct {
+		Result struct {
+			IsError           bool               `json:"isError"`
+			StructuredContent store.ThreadRecord `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(closeOut.Bytes(), &closeResp); err != nil {
+		t.Fatal(err)
+	}
+	if closeResp.Result.IsError || closeResp.Result.StructuredContent.State != "closed" || !closeResp.Result.StructuredContent.WorktreeRemoved {
+		t.Fatalf("expected default thread_close to mark closed and remove worktree, got: %s", closeOut.String())
+	}
+
 	// 2. Test Content-Length framing (LSP/legacy MCP stdio framing).
 	reqBody := `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"project_get","arguments":{"project":"dashboard"}}}`
 	clInput := fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(reqBody), reqBody)

@@ -333,6 +333,9 @@ func TestAntigravityPreInvocationHook(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
 			t.Fatalf("invalid json %q: %v", out.String(), err)
 		}
+		if len(raw) == 0 {
+			return "", raw
+		}
 		if len(raw) != 2 {
 			t.Fatalf("unexpected top-level keys in protojson output: %v", raw)
 		}

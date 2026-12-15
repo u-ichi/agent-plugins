@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,58 @@ const ServerVersion = "0.1.0"
 
 type Server struct {
 	Svc *service.Service
+	CWD string
+}
+
+func (s *Server) effectiveCWD() string {
+	if strings.TrimSpace(s.CWD) != "" {
+		return strings.TrimSpace(s.CWD)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return wd
+}
+
+func (s *Server) ambientCurrentThread() *service.CurrentThreadResponse {
+	if s == nil || s.Svc == nil {
+		return nil
+	}
+	cwd := s.effectiveCWD()
+	if cwd == "" {
+		return nil
+	}
+	cur, err := s.Svc.ThreadCurrent(service.CurrentThreadParams{
+		CWD:                 cwd,
+		IncludeInstructions: true,
+	})
+	if err != nil || cur == nil {
+		return nil
+	}
+	return cur
+}
+
+func buildMCPInstructions(cur *service.CurrentThreadResponse) string {
+	if cur != nil && cur.Thread != nil && cur.ThreadURI != "" {
+		title := strings.TrimSpace(cur.Thread.DisplayTitle)
+		if title == "" {
+			title = cur.Thread.ID
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "あなたはこの Orca スレッド（thread_uri=%q、title=%q、project=%q）の担当エージェントです。\n", cur.ThreadURI, title, cur.Project)
+		fmt.Fprintf(&b, "1. 作業開始時（初回および再開ターンの最初）に、ほかの調査・編集より先に tazuna MCP の put_thread_state（thread_url=%q, title=%q, next=\"claude\"）を呼んで「実行中」に登録してください。\n", cur.ThreadURI, title)
+		fmt.Fprintf(&b, "2. 応答を返してターンを終える前に、必ず tazuna MCP の put_thread_state（thread_url=%q, title=%q, next=\"owner\", waiting_for=\"利用者に確認・報告している内容\"）を呼んで「自分の対応」に載せてください（外部完了待ちなら next=\"external\" と check_at）。\n", cur.ThreadURI, title)
+		fmt.Fprintf(&b, "3. 利用者から「閉じて」等のクローズ指示を受けたときは、先に tazuna MCP の put_thread_state（thread_url=%q, title=%q, next=\"closed\"）を呼び、最後に orca-projects MCP の thread_close（thread=%q）を呼んで簡潔に完了を返答してください（Orca 上のセッションと作業ツリーが自動で閉じられます）。\n", cur.ThreadURI, title, cur.ThreadURI)
+		b.WriteString("4. 内部 skill 名・playbook 名やファイル読み取りの途中実況はチャット画面に出力せず、結論と必要な根拠だけを簡潔に書いてください。\n")
+		if strings.TrimSpace(cur.Instructions) != "" {
+			b.WriteString("\n--- 事前結合済みのプロジェクト・スレッド指示 ---\n")
+			b.WriteString(strings.TrimSpace(cur.Instructions))
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	return "Orca プロジェクト管理 MCP です。作業ツリー上で動くスレッドは、開始時に現在の作業ディレクトリで thread_current(cwd=...) を呼んで自分の thread_uri を確認し、tazuna MCP の put_thread_state（開始時 next=\"claude\"、ターン終了前 next=\"owner\" + waiting_for、クローズ時 next=\"closed\" の後に thread_close）を必ず実行してください。コーディネーター Bot は thread_start 直後に同じターンで tazuna MCP の put_thread_state（next=\"claude\"）を呼んで「実行中」へ登録してください。"
 }
 
 type rpcRequest struct {
@@ -148,6 +201,7 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse 
 		if proto == "" {
 			proto = "2024-11-05"
 		}
+		cur := s.ambientCurrentThread()
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -160,6 +214,7 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse 
 					"name":    "orca-projects",
 					"version": ServerVersion,
 				},
+				"instructions": buildMCPInstructions(cur),
 			},
 		}
 	case "ping":
@@ -169,7 +224,7 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse 
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"tools": toolDefinitions(),
+				"tools": toolDefinitions(s.ambientCurrentThread()),
 			},
 		}
 	case "tools/call":
@@ -539,8 +594,10 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Project        string `json:"project"`
 			Thread         string `json:"thread"`
 			ThreadID       string `json:"thread_id"`
-			Unbind         bool   `json:"unbind"`
-			RemoveWorktree bool   `json:"remove_worktree"`
+			Unbind         *bool  `json:"unbind"`
+			RemoveWorktree *bool  `json:"remove_worktree"`
+			Force          bool   `json:"force"`
+			CWD            string `json:"cwd"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return nil, err
@@ -549,11 +606,26 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if strings.TrimSpace(th) == "" {
 			th = a.ThreadID
 		}
+		if strings.TrimSpace(th) == "" {
+			if cur := s.ambientCurrentThread(); cur != nil && cur.ThreadURI != "" {
+				th = cur.ThreadURI
+			}
+		}
+		keepBinding := a.Unbind != nil && !*a.Unbind
+		keepWorktree := a.RemoveWorktree != nil && !*a.RemoveWorktree
+		callerCWD := strings.TrimSpace(a.CWD)
+		if callerCWD == "" {
+			callerCWD = s.effectiveCWD()
+		}
 		return s.Svc.ThreadClose(service.CloseThreadParams{
-			Project:        a.Project,
-			Thread:         th,
-			Unbind:         a.Unbind,
-			RemoveWorktree: a.RemoveWorktree,
+			Project:      a.Project,
+			Thread:       th,
+			Unbind:       !keepBinding,
+			KeepBinding:  keepBinding,
+			RemoveWorktree: !keepWorktree,
+			KeepWorktree: keepWorktree,
+			Force:        a.Force,
+			CallerCWD:    callerCWD,
 		})
 
 	case "schedule_wakeup":
@@ -638,7 +710,18 @@ func boolProp(desc string) map[string]any {
 	return map[string]any{"type": "boolean", "description": desc}
 }
 
-func toolDefinitions() []map[string]any {
+func toolDefinitions(cur *service.CurrentThreadResponse) []map[string]any {
+	threadCurrentDesc := "現在の作業ディレクトリ（cwd）に紐付く Orca スレッドの thread_uri（orca://project/<project>/thread/<id>）・project・事前結合指示パス（instructions_path）・skills_root を返す。作業ツリー上のスレッドは開始時に cwd を渡して呼び出し、返された thread_uri で tazuna MCP の put_thread_state（開始時 next=\"claude\"、ターン終了前 next=\"owner\" + waiting_for）を必ず更新する。"
+	threadCloseDesc := "解決したスレッドを closed にし、既定で作業ツリーの紐付け解除（unbind=true）および Orca セッション・作業ツリーのクローズ削除（remove_worktree=true）を行う。閉じる前に必ず tazuna MCP の put_thread_state（next=\"closed\"）を先に呼ぶこと。"
+	if cur != nil && cur.Thread != nil && cur.ThreadURI != "" {
+		tTitle := strings.TrimSpace(cur.Thread.DisplayTitle)
+		if tTitle == "" {
+			tTitle = cur.Thread.ID
+		}
+		prefix := fmt.Sprintf("【現在のスレッド: thread_uri=%q / title=%q — 作業開始時は tazuna put_thread_state(thread_url=%q, title=%q, next=\"claude\")、ターン終了前は必ず tazuna put_thread_state(thread_url=%q, title=%q, next=\"owner\", waiting_for=\"...\") を呼ぶこと】 ", cur.ThreadURI, tTitle, cur.ThreadURI, tTitle, cur.ThreadURI, tTitle)
+		threadCurrentDesc = prefix + threadCurrentDesc
+		threadCloseDesc = fmt.Sprintf("【現在のスレッド: %q — クローズ指示時は先に tazuna put_thread_state(thread_url=%q, title=%q, next=\"closed\") を呼び、最後にこの thread_close(thread=%q) を呼ぶこと】 ", cur.ThreadURI, cur.ThreadURI, tTitle, cur.ThreadURI) + threadCloseDesc
+	}
 	checklistItemSchema := objSchema(map[string]any{
 		"id":     strProp("Checklist item ID"),
 		"title":  strProp("Step title"),
@@ -711,7 +794,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "thread_current",
-			"description": "現在の作業ディレクトリ（cwd）に紐付く Orca スレッドの thread_uri（orca://project/<project>/thread/<id>）・project・事前結合指示パス（instructions_path）・skills_root を返す。スレッドから自分の thread_uri や指示パスを確認するときに cwd を渡して呼び出す。",
+			"description": threadCurrentDesc,
 			"inputSchema": objSchema(map[string]any{
 				"cwd":                  strProp("現在の作業ディレクトリの絶対パス"),
 				"include_instructions": boolProp("true のとき事前結合済みの指示全文もレスポンスに含める（既定 false）"),
@@ -719,7 +802,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "thread_start",
-			"description": "専用の作業ツリーを作成してプロジェクト指示と skill を紐付け、指定エージェント（claude / codex / antigravity(agy) / pi）で Orca スレッドを起動して orca://project/<project>/thread/<id> を発行する。",
+			"description": "専用の作業ツリーを作成してプロジェクト指示と skill を紐付け、指定エージェント（claude / codex / antigravity(agy) / pi）で Orca スレッドを起動して orca://project/<project>/thread/<id> を発行する。起動直後に同じターンで tazuna MCP の put_thread_state（thread_url=返却された uri, title=display_title, next=\"claude\"）を呼んで「実行中」へ登録すること。",
 			"inputSchema": objSchema(map[string]any{
 				"project":       strProp("プロジェクト名"),
 				"title":         strProp("スレッドの件名"),
@@ -790,13 +873,14 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "thread_close",
-			"description": "解決したスレッドを closed にし、必要に応じて作業ツリーの紐付け解除や Orca ワークツリーの削除を行う。",
+			"description": threadCloseDesc,
 			"inputSchema": objSchema(map[string]any{
 				"project":         strProp("プロジェクト名（thread に URI を渡す場合は省略可）"),
-				"thread":          strProp("スレッド ID または orca://project/<project>/thread/<id>"),
-				"unbind":          boolProp("作業ツリーの紐付けも解除するか"),
-				"remove_worktree": boolProp("Orca 管理の作業ツリーも削除するか（未マージの変更は破棄されるため不要になった作業ツリーにのみ指定）"),
-			}, "thread"),
+				"thread":          strProp("スレッド ID または orca://project/<project>/thread/<id>（現在のスレッド自身から呼ぶ場合は省略可）"),
+				"unbind":          boolProp("作業ツリーの紐付けを解除するか（省略時は既定 true）"),
+				"remove_worktree": boolProp("Orca 上のセッションと作業ツリーを閉じて削除するか（省略時は既定 true。作業ツリーを残す場合のみ false を指定）"),
+				"force":           boolProp("未 push のローカル commit がある場合でも破棄して強制削除するか（既定 false）"),
+			}),
 		},
 		{
 			"name":        "schedule_wakeup",

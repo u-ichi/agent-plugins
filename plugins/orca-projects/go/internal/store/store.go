@@ -88,9 +88,12 @@ type ThreadRecord struct {
 	LastObservedAt       string          `json:"last_observed_at,omitempty"`
 	LastNotifiedState    string          `json:"last_notified_state,omitempty"`
 	LastAssistantMessage string          `json:"last_assistant_message,omitempty"`
-	CreatedAt            string          `json:"created_at"`
-	UpdatedAt            string          `json:"updated_at"`
-	ClosedAt             string          `json:"closed_at,omitempty"`
+	CreatedAt             string          `json:"created_at"`
+	UpdatedAt             string          `json:"updated_at"`
+	ClosedAt              string          `json:"closed_at,omitempty"`
+	PendingWorktreeRemove bool            `json:"pending_worktree_remove,omitempty"`
+	WorktreeRemoved       bool            `json:"worktree_removed,omitempty"`
+	LastCloseError        string          `json:"last_close_error,omitempty"`
 }
 
 type WakeupRecord struct {
