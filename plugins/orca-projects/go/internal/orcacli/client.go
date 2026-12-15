@@ -137,9 +137,12 @@ func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
 	if bin == DefaultMacAppOrcaBin && os.Getenv("ORCA_USER_DATA_PATH") == "" {
 		if home, err := os.UserHomeDir(); err == nil {
-			dir := filepath.Join(home, "orca-home", "userdata")
-			if info, err := os.Stat(dir); err == nil && info.IsDir() {
-				cmd.Env = append(os.Environ(), "ORCA_USER_DATA_PATH="+dir)
+			guiDataDir := filepath.Join(home, "Library", "Application Support", "orca")
+			if info, err := os.Stat(guiDataDir); err != nil || !info.IsDir() {
+				dir := filepath.Join(home, "orca-home", "userdata")
+				if info, err := os.Stat(dir); err == nil && info.IsDir() {
+					cmd.Env = append(os.Environ(), "ORCA_USER_DATA_PATH="+dir)
+				}
 			}
 		}
 	}
