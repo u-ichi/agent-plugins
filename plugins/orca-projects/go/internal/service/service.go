@@ -1099,6 +1099,10 @@ func slugifySegment(s string) string {
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitOutput(ctx, dir, false, args...)
+}
+
+func gitOutput(ctx context.Context, dir string, rejectStderr bool, args ...string) (string, error) {
 	full := make([]string, 0, len(safeGitArgs)+len(args))
 	full = append(full, safeGitArgs...)
 	full = append(full, args...)
@@ -1113,6 +1117,9 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 			msg = strings.TrimSpace(stdout.String())
 		}
 		return "", fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, msg)
+	}
+	if rejectStderr && stderr.Len() != 0 {
+		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }
@@ -1745,11 +1752,11 @@ func (svc *Service) ThreadCurrent(p CurrentThreadParams) (*CurrentThreadResponse
 	return resp, nil
 }
 
-func checkWorktreeRemoval(ctx context.Context, wtPath string) error {
+func checkWorktreeChanges(ctx context.Context, wtPath string) error {
 	if _, err := os.Lstat(filepath.Join(wtPath, ".git")); err != nil {
 		return err
 	}
-	status, err := runGit(ctx, wtPath, "status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z")
+	status, err := gitOutput(ctx, wtPath, true, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none", "--no-renames", "-z")
 	if err != nil {
 		return err
 	}
@@ -1758,7 +1765,11 @@ func checkWorktreeRemoval(ctx context.Context, wtPath string) error {
 		changes := strings.SplitN(strings.TrimSuffix(status, "\x00"), "\x00", limit+1)
 		return fmt.Errorf("worktree %s has uncommitted changes or untracked files: %q; commit and push first or pass force=true to discard", wtPath, changes[:min(len(changes), limit)])
 	}
-	countStr, err := runGit(ctx, wtPath, "rev-list", "--count", "HEAD", "--not", "--remotes")
+	return nil
+}
+
+func checkUnpushedCommits(ctx context.Context, wtPath string) error {
+	countStr, err := gitOutput(ctx, wtPath, true, "rev-list", "--count", "HEAD", "--not", "--remotes")
 	if err != nil {
 		return err
 	}
@@ -1766,6 +1777,13 @@ func checkWorktreeRemoval(ctx context.Context, wtPath string) error {
 		return fmt.Errorf("worktree %s has unpushed local commits; push the branch first or pass force=true to discard", wtPath)
 	}
 	return nil
+}
+
+func recheckWorktreeRemoval(ctx context.Context, wtPath string) error {
+	if err := checkUnpushedCommits(ctx, wtPath); err != nil {
+		return err
+	}
+	return checkWorktreeChanges(ctx, wtPath)
 }
 
 func isPathInsideWorktree(callerCWD, wtPath string) bool {
@@ -1830,25 +1848,37 @@ func (svc *Service) CompletePendingClose(ctx context.Context, projectHint, threa
 	if !rec.PendingWorktreeRemove || rec.State != "closed" {
 		return rec, errors.New("no pending close")
 	}
-	var rmErr error
-	if wtPath != "" {
-		if _, statErr := os.Stat(wtPath); statErr == nil {
-			if !rec.ForceRemove {
-				if err := checkWorktreeRemoval(ctx, wtPath); err != nil {
-					return nil, err
-				}
-			}
-			rmErr = svc.Orca.WorktreeRemove(ctx, wtPath, rec.ForceRemove, true)
-			if rmErr != nil {
-				if _, afterStat := os.Stat(wtPath); errors.Is(afterStat, os.ErrNotExist) {
-					rmErr = nil
-				}
-			}
+	if wtPath == "" {
+		return svc.saveRemovalResult(rec, nil)
+	}
+	if _, err := os.Stat(wtPath); errors.Is(err, os.ErrNotExist) {
+		return svc.saveRemovalResult(rec, nil)
+	} else if err != nil {
+		return nil, err
+	}
+	if !rec.ForceRemove {
+		if err := recheckWorktreeRemoval(ctx, wtPath); err != nil {
+			return nil, err
 		}
 	}
+	return svc.removeClosedWorktree(ctx, rec)
+}
+
+func (svc *Service) removeClosedWorktree(ctx context.Context, rec *store.ThreadRecord) (*store.ThreadRecord, error) {
+	wtPath := strings.TrimSpace(rec.WorktreePath)
+	rmErr := svc.Orca.WorktreeRemove(ctx, wtPath, rec.ForceRemove, true)
+	if rmErr != nil {
+		if _, afterStat := os.Stat(wtPath); errors.Is(afterStat, os.ErrNotExist) {
+			rmErr = nil
+		}
+	}
+	return svc.saveRemovalResult(rec, rmErr)
+}
+
+func (svc *Service) saveRemovalResult(rec *store.ThreadRecord, rmErr error) (*store.ThreadRecord, error) {
 	var updated *store.ThreadRecord
 	saveErr := svc.Store.WithLock(func() error {
-		latest, gErr := svc.Store.GetThreadUnlocked(proj, id)
+		latest, gErr := svc.Store.GetThreadUnlocked(rec.Project, rec.ID)
 		if gErr != nil {
 			return gErr
 		}
@@ -1893,7 +1923,10 @@ func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error
 	bg := context.Background()
 	wtPath := strings.TrimSpace(existing.WorktreePath)
 	if removeWT && wtPath != "" && !p.Force {
-		if err := checkWorktreeRemoval(bg, wtPath); err != nil {
+		if err := checkWorktreeChanges(bg, wtPath); err != nil {
+			return nil, err
+		}
+		if err := checkUnpushedCommits(bg, wtPath); err != nil {
 			return nil, err
 		}
 	}
@@ -1912,6 +1945,11 @@ func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error
 		rec, gErr := svc.Store.GetThreadUnlocked(proj, id)
 		if gErr != nil {
 			return gErr
+		}
+		if removeWT && rec.WorktreePath != "" && !rec.WorktreeRemoved && !p.Force {
+			if err := recheckWorktreeRemoval(bg, rec.WorktreePath); err != nil {
+				return err
+			}
 		}
 		rec.State = "closed"
 		if rec.ClosedAt == "" {
@@ -1942,11 +1980,9 @@ func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error
 			_ = spawnDetachedCompleteClose(svc.Store.Root, proj, id, 1500)
 			return updated, nil
 		}
-		closedRec, cErr := svc.CompletePendingClose(bg, proj, id)
-		if closedRec != nil {
-			updated = closedRec
+		if updated.PendingWorktreeRemove {
+			return svc.removeClosedWorktree(bg, updated)
 		}
-		_ = cErr
 		return updated, nil
 	}
 	_ = svc.Orca.WorktreeSet(bg, wtPath, "", "completed")

@@ -530,7 +530,8 @@ func TestProjectDefaultModelEffortAndAgentDefaults(t *testing.T) {
 	}
 }
 
-func TestThreadCloseWorktree(t *testing.T) {
+func setupCloseProject(t *testing.T) *testHarness {
+	t.Helper()
 	h := setupHarness(t)
 	ctx := context.Background()
 	if err := os.WriteFile(filepath.Join(h.targetRepo, ".gitignore"), []byte("ignored.txt\n"), 0644); err != nil {
@@ -543,6 +544,12 @@ func TestThreadCloseWorktree(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return h
+}
+
+func TestThreadCloseWorktree(t *testing.T) {
+	h := setupCloseProject(t)
+	ctx := context.Background()
 	for _, tc := range []struct {
 		name         string
 		file         string
@@ -591,6 +598,81 @@ func TestThreadCloseWorktree(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestThreadCloseRefusalPreservesBinding(t *testing.T) {
+	h := setupCloseProject(t)
+	start := func(t *testing.T) *store.ThreadRecord {
+		t.Helper()
+		th, err := h.svc.ThreadStart(context.Background(), service.StartThreadParams{
+			Project: "dashboard", Title: t.Name(), Prompt: "review",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th
+	}
+	assertRefusal := func(t *testing.T, th *store.ThreadRecord, want string) {
+		t.Helper()
+		_, err := h.svc.ThreadClose(service.CloseThreadParams{Thread: th.URI})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("expected refusal containing %q, got %v", want, err)
+		}
+		current, err := h.svc.Store.GetThreadUnlocked(th.Project, th.ID)
+		if err != nil || current.State != th.State || current.ClosedAt != "" || current.PendingWorktreeRemove || current.BindingPath != th.BindingPath {
+			t.Errorf("thread changed after refusal: %+v err=%v", current, err)
+		}
+		b, err := binding.Lookup(h.storeRoot, th.WorktreePath)
+		if err != nil || b == nil {
+			t.Fatalf("missing binding after refusal: %v", err)
+		}
+		if _, err := os.Stat(b.InstructionsPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("changeDuringRevList", func(t *testing.T) {
+		th := start(t)
+		bin := t.TempDir()
+		git, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("REAL_GIT", git)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+case " $* " in
+  *" rev-list "*) grep -q draft README.md || echo draft >> README.md ;;
+esac
+exec "$REAL_GIT" "$@"
+`), 0755); err != nil {
+			t.Fatal(err)
+		}
+		assertRefusal(t, th, "README.md")
+	})
+	t.Run("ignoredSubmodule", func(t *testing.T) {
+		th := start(t)
+		wt := th.WorktreePath
+		runCmd(t, wt, "git", "-c", "protocol.file.allow=always", "submodule", "add", h.targetRepo, "lib")
+		runCmd(t, wt, "git", "config", "-f", ".gitmodules", "submodule.lib.ignore", "dirty")
+		runCmd(t, wt, "git", "add", ".gitmodules")
+		runCmd(t, wt, "git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add lib")
+		runCmd(t, wt, "git", "update-ref", "refs/remotes/origin/main", "HEAD")
+		lib := filepath.Join(wt, "lib")
+		if err := os.WriteFile(filepath.Join(lib, "README.md"), []byte("draft"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		runCmd(t, lib, "git", "add", "README.md")
+		assertRefusal(t, th, "lib")
+	})
+	t.Run("unreadableDirectory", func(t *testing.T) {
+		th := start(t)
+		dir := filepath.Join(th.WorktreePath, "notes")
+		if err := os.Mkdir(dir, 0000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(dir, 0700) })
+		assertRefusal(t, th, "notes")
+	})
 }
 
 func TestLifecycleLongTurnWatchAndWakeups(t *testing.T) {
