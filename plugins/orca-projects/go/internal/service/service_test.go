@@ -544,12 +544,18 @@ func TestThreadCloseWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		file string
+		name         string
+		file         string
+		stage        bool
+		wantRefusal  bool
+		keepWorktree bool
 	}{
-		{"clean", ""},
-		{"ignored", "ignored.txt"},
-		{"untracked", "draft.txt"},
+		{name: "clean"},
+		{name: "ignored", file: "ignored.txt"},
+		{name: "untracked", file: "draft.txt", wantRefusal: true},
+		{name: "unstaged", file: "README.md", wantRefusal: true},
+		{name: "staged", file: "README.md", stage: true, wantRefusal: true},
+		{name: "keep", file: "README.md", keepWorktree: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			th, err := h.svc.ThreadStart(ctx, service.StartThreadParams{
@@ -563,9 +569,12 @@ func TestThreadCloseWorktree(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			p := service.CloseThreadParams{Thread: th.URI}
+			if tc.stage {
+				runCmd(t, th.WorktreePath, "git", "add", tc.file)
+			}
+			p := service.CloseThreadParams{Thread: th.URI, KeepWorktree: tc.keepWorktree}
 			closed, err := h.svc.ThreadClose(p)
-			if tc.name == "untracked" {
+			if tc.wantRefusal {
 				if err == nil || !strings.Contains(err.Error(), tc.file) {
 					t.Fatalf("expected refusal listing %s, got %v", tc.file, err)
 				}
@@ -576,7 +585,8 @@ func TestThreadCloseWorktree(t *testing.T) {
 				p.Force = true
 				closed, err = h.svc.ThreadClose(p)
 			}
-			if err != nil || closed.State != "closed" || !closed.WorktreeRemoved {
+			wantRemoved := !tc.keepWorktree
+			if err != nil || closed.State != "closed" || closed.WorktreeRemoved != wantRemoved {
 				t.Fatalf("ThreadClose failed: %+v err=%v", closed, err)
 			}
 		})

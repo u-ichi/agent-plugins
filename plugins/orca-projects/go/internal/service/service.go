@@ -1749,13 +1749,14 @@ func checkWorktreeRemoval(ctx context.Context, wtPath string) error {
 	if _, err := os.Lstat(filepath.Join(wtPath, ".git")); err != nil {
 		return err
 	}
-	files, err := runGit(ctx, wtPath, "ls-files", "--others", "--exclude-standard", "-z")
+	status, err := runGit(ctx, wtPath, "status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z")
 	if err != nil {
 		return err
 	}
-	if files != "" {
-		paths := strings.SplitN(strings.TrimSuffix(files, "\x00"), "\x00", 6)
-		return fmt.Errorf("worktree %s has untracked files: %q; commit and push first or pass force=true to discard", wtPath, paths[:min(len(paths), 5)])
+	if status != "" {
+		const limit = 5
+		changes := strings.SplitN(strings.TrimSuffix(status, "\x00"), "\x00", limit+1)
+		return fmt.Errorf("worktree %s has uncommitted changes or untracked files: %q; commit and push first or pass force=true to discard", wtPath, changes[:min(len(changes), limit)])
 	}
 	countStr, err := runGit(ctx, wtPath, "rev-list", "--count", "HEAD", "--not", "--remotes")
 	if err != nil {
