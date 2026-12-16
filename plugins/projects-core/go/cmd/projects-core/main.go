@@ -21,7 +21,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-const usage = "usage: projects-core {init --repo <owner>/<name> --project <directory> [--current <file>] | init --remove | reflect | instructions-unchanged [ref] | instruction-size [--repo <owner>/<name>] | hook config-sync | hook instruction-refresh [1|2]}"
+const usage = "usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-dir <dir>] [--current <file>] | init --remove | reflect [--repo-dir <dir>] | instructions-unchanged [--repo-dir <dir>] [ref] | instruction-size [--repo <owner>/<name>] | hook config-sync | hook instruction-refresh [1|2]}"
 
 func invalid() (int, error) { return 2, errors.New(usage) }
 func main() {
@@ -39,23 +39,29 @@ func run(args []string) (int, error) {
 	cmd := args[0]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var repo, project, currentPath string
+	var repo, project, currentPath, repoDir string
 	var remove bool
+	nonEmptyPath := func(dst *string) func(string) error {
+		return func(path string) error {
+			if path == "" {
+				return errors.New("empty path")
+			}
+			*dst = path
+			return nil
+		}
+	}
 	switch cmd {
 	case "init":
 		fs.StringVar(&project, "project", "", "")
 		fs.BoolVar(&remove, "remove", false, "")
-		fs.Func("current", "", func(path string) error {
-			if path == "" {
-				return errors.New("empty path")
-			}
-			currentPath = path
-			return nil
-		})
+		fs.Func("current", "", nonEmptyPath(&currentPath))
+		fs.Func("repo-dir", "", nonEmptyPath(&repoDir))
 		fallthrough
 	case "instruction-size":
 		fs.StringVar(&repo, "repo", "", "")
-	case "hook", "reflect", "instructions-unchanged":
+	case "reflect", "instructions-unchanged":
+		fs.Func("repo-dir", "", nonEmptyPath(&repoDir))
+	case "hook":
 	default:
 		return invalid()
 	}
@@ -95,6 +101,7 @@ func run(args []string) (int, error) {
 	}
 	s := state{dir: dir}
 	var current []byte
+	var savedRepoDir string
 	if cmd == "init" && !remove {
 		if currentPath != "" {
 			current, err = os.ReadFile(currentPath)
@@ -108,9 +115,12 @@ func run(args []string) (int, error) {
 				return 1, fmt.Errorf("%s: invalid UTF-8", currentPath)
 			}
 		}
-		c, e := findRepo(repo)
+		c, e := findRepo(repo, repoDir, "")
 		if e != nil {
 			return 1, e
+		}
+		if repoDir != "" {
+			savedRepoDir = c.dir
 		}
 		if e = fetchMain(c.dir); e != nil {
 			c.close()
@@ -145,8 +155,10 @@ func run(args []string) (int, error) {
 			return 1, err
 		}
 		if remove {
-			if err = os.Remove(filepath.Join(dir, "repo")); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return 1, err
+			for _, name := range []string{"repo", "repo-dir"} {
+				if err = os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return 1, err
+				}
 			}
 			previous := filepath.Join(dir, "previous.md")
 			info, err := os.Stat(previous)
@@ -187,6 +199,14 @@ func run(args []string) (int, error) {
 		if err = s.write("repo", repo+"\n"); err != nil {
 			return 1, err
 		}
+		if savedRepoDir != "" {
+			err = s.write("repo-dir", savedRepoDir+"\n")
+		} else if err = os.Remove(filepath.Join(dir, "repo-dir")); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err != nil {
+			return 1, err
+		}
 		if err = s.write("project-dir", project+"\n"); err != nil {
 			return 1, err
 		}
@@ -210,6 +230,12 @@ func run(args []string) (int, error) {
 	if !validRepo(s.repo) || !validProject(s.project) {
 		return failure(cmd, errors.New("invalid repo or project-dir"))
 	}
+	storedRepoDir, err := s.optional("repo-dir")
+	if err != nil {
+		return failure(cmd, err)
+	}
+	s.repoDir = repoDir
+	s.savedRepoDir = strings.TrimSpace(storedRepoDir)
 	switch cmd {
 	case "reflect":
 		msg, e := s.reflect()

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -98,35 +99,105 @@ func (c checkout) close() {
 	}
 }
 
-func findRepo(repo string) (checkout, error) {
-	_, name, _ := strings.Cut(repo, "/")
-	roots, err := filepath.Glob(env("PROJECTS_CORE_REPO_ROOT", "/home/*"))
-	if err != nil {
-		return checkout{}, err
+type repoSearchScope struct {
+	roots    []string
+	checkCWD bool
+}
+
+func repoSearchScopeFor(goos, coreRoot string) (repoSearchScope, error) {
+	if coreRoot != "" {
+		roots, err := filepath.Glob(coreRoot)
+		return repoSearchScope{roots: roots}, err
 	}
+	if goos == "darwin" {
+		return repoSearchScope{checkCWD: true}, nil
+	}
+	roots, err := filepath.Glob("/home/*")
+	return repoSearchScope{roots: roots, checkCWD: true}, err
+}
+
+func findRepoInCWD(cwd, repo string) string {
+	if cwd == "" {
+		return ""
+	}
+	dir, err := filepath.Abs(cwd)
+	if err != nil {
+		return ""
+	}
+	for {
+		if matches(dir, repo) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+func findLocalRepos(repo string, scope repoSearchScope, cwd string) []string {
+	if scope.checkCWD {
+		if dir := findRepoInCWD(cwd, repo); dir != "" {
+			return []string{dir}
+		}
+	}
+	_, name, _ := strings.Cut(repo, "/")
 	var found []string
-	for _, root := range roots {
+	seen := map[string]bool{}
+	for _, root := range scope.roots {
 		parents := []string{root}
 		entries, _ := os.ReadDir(root)
 		for _, e := range entries {
-			if !strings.HasPrefix(e.Name(), ".") {
-				parents = append(parents, filepath.Join(root, e.Name()))
+			if strings.HasPrefix(e.Name(), ".") {
+				continue
 			}
+			child := filepath.Join(root, e.Name())
+			if _, err := os.Stat(filepath.Join(child, ".git")); err == nil {
+				continue
+			}
+			parents = append(parents, child)
 		}
 		for _, parent := range parents {
 			entries, _ := os.ReadDir(parent)
 			for _, e := range entries {
 				if strings.EqualFold(e.Name(), name) {
 					p := filepath.Join(parent, e.Name())
-					if matches(p, repo) {
+					if !seen[p] && matches(p, repo) {
+						seen[p] = true
 						found = append(found, p)
 					}
 				}
 			}
 		}
 	}
-	if len(found) > 0 {
-		sort.Strings(found)
+	sort.Strings(found)
+	return found
+}
+
+func findRepo(repo, explicitDir, savedDir string) (checkout, error) {
+	if explicitDir != "" {
+		abs, err := filepath.Abs(explicitDir)
+		if err != nil {
+			return checkout{}, err
+		}
+		if !matches(abs, repo) {
+			return checkout{}, fmt.Errorf("%s: does not match repository %s", abs, repo)
+		}
+		return checkout{dir: abs}, nil
+	}
+	if savedDir != "" {
+		if abs, err := filepath.Abs(savedDir); err == nil && matches(abs, repo) {
+			return checkout{dir: abs}, nil
+		}
+	}
+	_, name, _ := strings.Cut(repo, "/")
+	scope, err := repoSearchScopeFor(runtime.GOOS, os.Getenv("PROJECTS_CORE_REPO_ROOT"))
+	if err != nil {
+		return checkout{}, err
+	}
+	cwd, _ := os.Getwd()
+	if found := findLocalRepos(repo, scope, cwd); len(found) > 0 {
 		return checkout{dir: found[0]}, nil
 	}
 	cache := filepath.Join(os.TempDir(), "projects-core")

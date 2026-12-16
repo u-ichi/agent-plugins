@@ -468,3 +468,46 @@ func TestEmptyInstructions(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitRepoDirAndDarwinNoScan(t *testing.T) {
+	f := setup(t)
+	customRepo := filepath.Join(f.root, "custom-workspace", "my-config-clone")
+	mustGit(t, "", "clone", "-q", f.bare, customRepo)
+	mustGit(t, customRepo, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
+
+	darwinScope, err := repoSearchScopeFor("darwin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(darwinScope.roots) != 0 || !darwinScope.checkCWD {
+		t.Fatalf("expected empty roots and checkCWD=true on darwin, got %+v", darwinScope)
+	}
+	if got := findLocalRepos(repoName, darwinScope, filepath.Join(customRepo, "projects")); len(got) != 1 || got[0] != customRepo {
+		t.Fatalf("expected cwd walk-up to find %s, got %v", customRepo, got)
+	}
+	if got := findLocalRepos(repoName, darwinScope, f.root); len(got) != 0 {
+		t.Fatalf("expected no scan outside cwd on darwin, got %v", got)
+	}
+
+	t.Setenv("PROJECTS_CORE_REPO_ROOT", "")
+	f.cli(1, "", "init", "--repo", repoName, "--project", leaf, "--repo-dir", f.root)
+	f.cli(0, "", "init", "--repo", repoName, "--project", leaf, "--repo-dir", customRepo)
+	equal(t, strings.TrimSpace(read(t, f.state+"/repo-dir")), customRepo)
+
+	unrelatedDir := filepath.Join(f.root, "unrelated")
+	if err := os.MkdirAll(unrelatedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(f.bin, "reflect")
+	cmd.Dir = unrelatedDir
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.HasPrefix(string(out), "反映 ") || strings.Contains(string(out), "失敗:") {
+		t.Fatalf("unexpected reflect result: %v, %q", err, out)
+	}
+	if exists(filepath.Join(f.root, "projects-core", "claude-projects-config")) {
+		t.Fatalf("expected saved repo-dir to be used without cloning into TMPDIR cache")
+	}
+
+	f.cli(0, "", "init", "--remove")
+	absent(t, f.state+"/repo-dir")
+}

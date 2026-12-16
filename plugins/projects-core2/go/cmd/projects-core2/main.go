@@ -23,7 +23,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-const usage = "usage: projects-core2 {init --repo <owner>/<name> --project <directory> [--target claude|orca] [--orca-project <name>] [--current <file>] | init --remove [--orca-project <name>] | reflect [--orca-project <name>] [--request-only] | record-applied [--orca-project <name>] [--file <path>] | instructions-unchanged [--orca-project <name>] [ref] | instruction-size [--repo <owner>/<name>] [--target claude|orca|all] [--orca-max-bytes <bytes>] | bind-worktree --cwd <dir> --instructions <file> [--skills-root <dir>] [--project <name>] | bind-worktree --unbind --cwd <dir> | resolve-worktree --cwd <dir> | hook config-sync | hook instruction-refresh [1|2]}"
+const usage = "usage: projects-core2 {init --repo <owner>/<name> --project <directory> [--target claude|orca] [--orca-project <name>] [--repo-dir <dir>] [--current <file>] | init --remove [--orca-project <name>] | reflect [--orca-project <name>] [--repo-dir <dir>] [--request-only] | record-applied [--orca-project <name>] [--file <path>] | instructions-unchanged [--orca-project <name>] [--repo-dir <dir>] [ref] | instruction-size [--repo <owner>/<name>] [--target claude|orca|all] [--orca-max-bytes <bytes>] | bind-worktree --cwd <dir> --instructions <file> [--skills-root <dir>] [--project <name>] | bind-worktree --unbind --cwd <dir> | resolve-worktree --cwd <dir> | hook config-sync | hook instruction-refresh [1|2]}"
 
 func invalid() (int, error) { return 2, errors.New(usage) }
 
@@ -58,6 +58,7 @@ func run(args []string) (int, error) {
 
 	var (
 		repo, project, currentPath string
+		repoDir                    string
 		targetFlag, orcaProject    string
 		appliedFile                string
 		bindCWD, bindInst          string
@@ -67,6 +68,16 @@ func run(args []string) (int, error) {
 		unbind                     bool
 	)
 
+	nonEmptyPath := func(dst *string) func(string) error {
+		return func(path string) error {
+			if path == "" {
+				return errors.New("empty path")
+			}
+			*dst = path
+			return nil
+		}
+	}
+
 	switch cmd {
 	case "init":
 		fs.StringVar(&repo, "repo", "", "")
@@ -74,13 +85,8 @@ func run(args []string) (int, error) {
 		fs.StringVar(&targetFlag, "target", "", "")
 		fs.StringVar(&orcaProject, "orca-project", "", "")
 		fs.BoolVar(&remove, "remove", false, "")
-		fs.Func("current", "", func(path string) error {
-			if path == "" {
-				return errors.New("empty path")
-			}
-			currentPath = path
-			return nil
-		})
+		fs.Func("current", "", nonEmptyPath(&currentPath))
+		fs.Func("repo-dir", "", nonEmptyPath(&repoDir))
 	case "instruction-size":
 		fs.StringVar(&repo, "repo", "", "")
 		fs.StringVar(&targetFlag, "target", "", "")
@@ -88,11 +94,13 @@ func run(args []string) (int, error) {
 	case "reflect":
 		fs.StringVar(&orcaProject, "orca-project", "", "")
 		fs.BoolVar(&requestOnly, "request-only", false, "")
+		fs.Func("repo-dir", "", nonEmptyPath(&repoDir))
 	case "record-applied":
 		fs.StringVar(&orcaProject, "orca-project", "", "")
 		fs.StringVar(&appliedFile, "file", "", "")
 	case "instructions-unchanged":
 		fs.StringVar(&orcaProject, "orca-project", "", "")
+		fs.Func("repo-dir", "", nonEmptyPath(&repoDir))
 	case "bind-worktree":
 		fs.StringVar(&bindCWD, "cwd", "", "")
 		fs.StringVar(&bindInst, "instructions", "", "")
@@ -180,7 +188,7 @@ func run(args []string) (int, error) {
 
 	if cmd == "init" {
 		if remove {
-			if repo != "" || project != "" || currentPath != "" || targetFlag != "" {
+			if repo != "" || project != "" || currentPath != "" || targetFlag != "" || repoDir != "" {
 				return invalid()
 			}
 		} else {
@@ -210,6 +218,7 @@ func run(args []string) (int, error) {
 	s := state{dir: dir, requestOnly: requestOnly}
 
 	var current []byte
+	var savedRepoDir string
 	if cmd == "init" && !remove {
 		if currentPath != "" {
 			current, err = os.ReadFile(currentPath)
@@ -223,9 +232,12 @@ func run(args []string) (int, error) {
 				return 1, fmt.Errorf("%s: invalid UTF-8", currentPath)
 			}
 		}
-		c, e := findRepo(repo)
+		c, e := findRepo(repo, repoDir, "")
 		if e != nil {
 			return 1, e
+		}
+		if repoDir != "" {
+			savedRepoDir = c.dir
 		}
 		if e = fetchMain(c.dir); e != nil {
 			c.close()
@@ -259,7 +271,7 @@ func run(args []string) (int, error) {
 			return 1, err
 		}
 		if remove {
-			for _, name := range []string{"repo", "target", "orca-project"} {
+			for _, name := range []string{"repo", "repo-dir", "target", "orca-project"} {
 				if err = os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return 1, err
 				}
@@ -301,6 +313,14 @@ func run(args []string) (int, error) {
 			return 1, err
 		}
 		if err = s.write("repo", repo+"\n"); err != nil {
+			return 1, err
+		}
+		if savedRepoDir != "" {
+			err = s.write("repo-dir", savedRepoDir+"\n")
+		} else if err = os.Remove(filepath.Join(dir, "repo-dir")); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err != nil {
 			return 1, err
 		}
 		if err = s.write("project-dir", project+"\n"); err != nil {
@@ -361,6 +381,13 @@ func run(args []string) (int, error) {
 	} else if orcaProject != "" {
 		s.orcaProject = orcaProject
 	}
+
+	storedRepoDir, err := s.optional("repo-dir")
+	if err != nil {
+		return failure(cmd, err)
+	}
+	s.repoDir = repoDir
+	s.savedRepoDir = strings.TrimSpace(storedRepoDir)
 
 	switch cmd {
 	case "reflect":
