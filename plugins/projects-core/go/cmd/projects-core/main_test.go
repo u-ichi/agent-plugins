@@ -468,3 +468,43 @@ func TestEmptyInstructions(t *testing.T) {
 		}
 	}
 }
+
+func TestDarwinRepoSearchScope(t *testing.T) {
+	f := setup(t)
+	home := filepath.Join(f.root, "darwin-home")
+	projectsDir := filepath.Join(home, "agent", "projects")
+	expected := filepath.Join(projectsDir, "claude-projects-config")
+	mustGit(t, "", "clone", "-q", f.bare, expected)
+	mustGit(t, expected, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
+
+	outsideDesktop := filepath.Join(home, "Desktop", "claude-projects-config")
+	mustGit(t, "", "clone", "-q", f.bare, outsideDesktop)
+	mustGit(t, outsideDesktop, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
+
+	scope, err := repoSearchRootsFor("darwin", home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !scope.shallow {
+		t.Fatalf("expected shallow=true on darwin default scope")
+	}
+	if len(scope.roots) != 1 || scope.roots[0] != projectsDir {
+		t.Fatalf("got darwin roots %v; want [%s]", scope.roots, projectsDir)
+	}
+	found := findLocalRepos(repoName, scope)
+	if len(found) != 1 || found[0] != expected {
+		t.Fatalf("got found %v; want [%s]", found, expected)
+	}
+
+	overrideScope, err := repoSearchRootsFor("darwin", home, filepath.Join(home, "Desktop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overrideScope.shallow {
+		t.Fatalf("expected shallow=false when PROJECTS_CORE_REPO_ROOT is explicitly set")
+	}
+	overrideFound := findLocalRepos(repoName, overrideScope)
+	if len(overrideFound) != 1 || overrideFound[0] != outsideDesktop {
+		t.Fatalf("got override found %v; want [%s]", overrideFound, outsideDesktop)
+	}
+}

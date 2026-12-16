@@ -38,7 +38,7 @@ usage: projects-core2 {init --repo <owner>/<name> --project <directory> [--targe
 
 `u-ichi/agent-host` 管理下のホストでは、設定リポジトリの `projects/<P>/settings.md` に `| Orca ホスト | <ホスト名> |` を書いて `main` に merge すると、`agent-host setup apply` が Bot の無人作成（`--ensure-bot --ensure-hourly`）と以下の `init`・`reflect` を自動実行する。手動検証や単体環境で直接実行する場合の手順は次のとおりである。
 
-1. 設定リポジトリ `<owner>/<name>` の clone がローカル検索対象（`$HOME/agent`、`$HOME`、`/home/*`、または `PROJECTS_CORE2_REPO_ROOT`）にあることと、`<directory>` を確認する。
+1. 設定リポジトリ `<owner>/<name>` の clone がローカル検索対象（macOS では `$HOME/agent/projects`、Linux では `/home/*`・`$HOME`・`$HOME/agent`、または `PROJECTS_CORE2_REPO_ROOT`）にあることと、`<directory>` を確認する。
 2. `orca-projects project update-settings --project <orca_project> --title <表示名> --config-repo <owner>/<name> --config-project-dir <directory> --bot <orca_project> --ensure-bot --ensure-hourly` でプロジェクト台帳・Orca Bot・毎時自動化を収束させる。
 3. 切り替え前の指示ファイルを控えたい場合は `--current <file>` を付けて、`projects-core2 init --repo <owner>/<name> --project <directory> --target orca --orca-project <orca_project>` を実行する。
 4. `projects-core2 reflect --orca-project <orca_project>` を実行する。

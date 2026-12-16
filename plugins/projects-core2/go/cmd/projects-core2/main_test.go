@@ -697,3 +697,85 @@ func TestBindAndResolveWorktree(t *testing.T) {
 	f.cli(0, "", "bind-worktree", "--unbind", "--cwd", symlinkWT)
 	f.cli(1, "", "resolve-worktree", "--cwd", nested)
 }
+
+func TestDarwinRepoSearchScope(t *testing.T) {
+	f := setup(t)
+	home := filepath.Join(f.root, "darwin-home")
+	projectsDir := filepath.Join(home, "agent", "projects")
+	expected := filepath.Join(projectsDir, "project-settings")
+	mustGit(t, "", "clone", "-q", f.bare, expected)
+	mustGit(t, expected, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
+
+	// Clones placed outside $HOME/agent/projects (such as $HOME/Desktop or nested under $HOME/agent) must not be scanned on darwin.
+	outsideDesktop := filepath.Join(home, "Desktop", "project-settings")
+	mustGit(t, "", "clone", "-q", f.bare, outsideDesktop)
+	mustGit(t, outsideDesktop, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
+
+	outsideAgent := filepath.Join(home, "agent", "project-settings")
+	mustGit(t, "", "clone", "-q", f.bare, outsideAgent)
+	mustGit(t, outsideAgent, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
+
+	// Nested directories inside a sibling git repo under $HOME/agent/projects must not be scanned either.
+	siblingRepo := filepath.Join(projectsDir, "other-repo")
+	mustGit(t, "", "clone", "-q", f.bare, siblingRepo)
+	nestedInsideSibling := filepath.Join(siblingRepo, "project-settings")
+	mustGit(t, "", "clone", "-q", f.bare, nestedInsideSibling)
+	mustGit(t, nestedInsideSibling, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
+
+	scope, err := repoSearchRootsFor("darwin", home, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !scope.shallow {
+		t.Fatalf("expected shallow=true on darwin default scope")
+	}
+	if len(scope.roots) != 1 || scope.roots[0] != projectsDir {
+		t.Fatalf("got darwin roots %v; want [%s]", scope.roots, projectsDir)
+	}
+	found := findLocalRepos(repoName, scope)
+	if len(found) != 1 || found[0] != expected {
+		t.Fatalf("got found %v; want [%s]", found, expected)
+	}
+
+	emptyHomeScope, err := repoSearchRootsFor("darwin", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(emptyHomeScope.roots) != 0 || !emptyHomeScope.shallow {
+		t.Fatalf("expected empty shallow scope for empty HOME on darwin, got %+v", emptyHomeScope)
+	}
+
+	// Explicit PROJECTS_CORE2_REPO_ROOT overrides darwin default.
+	overrideScope, err := repoSearchRootsFor("darwin", home, filepath.Join(home, "Desktop"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overrideScope.shallow {
+		t.Fatalf("expected shallow=false when PROJECTS_CORE2_REPO_ROOT is explicitly set")
+	}
+	overrideFound := findLocalRepos(repoName, overrideScope)
+	if len(overrideFound) != 1 || overrideFound[0] != outsideDesktop {
+		t.Fatalf("got override found %v; want [%s]", overrideFound, outsideDesktop)
+	}
+
+	// Linux default retains $HOME and $HOME/agent without setting shallow=true.
+	linuxScope, err := repoSearchRootsFor("linux", home, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linuxScope.shallow {
+		t.Fatalf("expected shallow=false on linux default scope")
+	}
+	hasHome, hasAgent := false, false
+	for _, r := range linuxScope.roots {
+		if r == home {
+			hasHome = true
+		}
+		if r == filepath.Join(home, "agent") {
+			hasAgent = true
+		}
+	}
+	if !hasHome || !hasAgent {
+		t.Fatalf("expected linux default scope to include HOME and HOME/agent, got %v", linuxScope.roots)
+	}
+}
