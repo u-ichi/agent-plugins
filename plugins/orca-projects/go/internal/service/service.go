@@ -1745,15 +1745,26 @@ func (svc *Service) ThreadCurrent(p CurrentThreadParams) (*CurrentThreadResponse
 	return resp, nil
 }
 
-func hasUnpushedCommitsInWorktree(ctx context.Context, wtPath string) (bool, error) {
-	if strings.TrimSpace(wtPath) == "" {
-		return false, nil
-	}
+func checkWorktreeRemoval(ctx context.Context, wtPath string) error {
 	if _, err := os.Lstat(filepath.Join(wtPath, ".git")); err != nil {
-		return false, err
+		return err
+	}
+	files, err := runGit(ctx, wtPath, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return err
+	}
+	if files != "" {
+		paths := strings.SplitN(strings.TrimSuffix(files, "\x00"), "\x00", 6)
+		return fmt.Errorf("worktree %s has untracked files: %q; commit and push first or pass force=true to discard", wtPath, paths[:min(len(paths), 5)])
 	}
 	countStr, err := runGit(ctx, wtPath, "rev-list", "--count", "HEAD", "--not", "--remotes")
-	return strings.TrimSpace(countStr) != "0", err
+	if err != nil {
+		return err
+	}
+	if countStr != "0" {
+		return fmt.Errorf("worktree %s has unpushed local commits; push the branch first or pass force=true to discard", wtPath)
+	}
+	return nil
 }
 
 func isPathInsideWorktree(callerCWD, wtPath string) bool {
@@ -1822,12 +1833,8 @@ func (svc *Service) CompletePendingClose(ctx context.Context, projectHint, threa
 	if wtPath != "" {
 		if _, statErr := os.Stat(wtPath); statErr == nil {
 			if !rec.ForceRemove {
-				unpushed, e := hasUnpushedCommitsInWorktree(ctx, wtPath)
-				if e != nil {
-					return nil, e
-				}
-				if unpushed {
-					return nil, errors.New("unpublished commits prevent worktree removal")
+				if err := checkWorktreeRemoval(ctx, wtPath); err != nil {
+					return nil, err
 				}
 			}
 			rmErr = svc.Orca.WorktreeRemove(ctx, wtPath, rec.ForceRemove, true)
@@ -1885,10 +1892,8 @@ func (svc *Service) ThreadClose(p CloseThreadParams) (*store.ThreadRecord, error
 	bg := context.Background()
 	wtPath := strings.TrimSpace(existing.WorktreePath)
 	if removeWT && wtPath != "" && !p.Force {
-		if unpushed, uErr := hasUnpushedCommitsInWorktree(bg, wtPath); uErr != nil {
-			return nil, uErr
-		} else if unpushed {
-			return nil, fmt.Errorf("worktree %s has unpushed local commits; push the branch first or pass force=true to discard", wtPath)
+		if err := checkWorktreeRemoval(bg, wtPath); err != nil {
+			return nil, err
 		}
 	}
 

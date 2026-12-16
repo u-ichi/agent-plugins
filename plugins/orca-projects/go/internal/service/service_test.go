@@ -523,6 +523,59 @@ func TestProjectDefaultModelEffortAndAgentDefaults(t *testing.T) {
 	}
 }
 
+func TestThreadCloseWorktree(t *testing.T) {
+	h := setupHarness(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(h.targetRepo, ".gitignore"), []byte("ignored.txt\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, h.targetRepo, "git", "add", ".gitignore")
+	runCmd(t, h.targetRepo, "git", "commit", "-m", "ignore generated file")
+	if _, err := h.svc.ProjectCreate(ctx, service.CreateProjectParams{
+		Name: "dashboard", BotName: "coordinator", DefaultRepo: "tazuna", Instructions: "# 指示\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		file string
+	}{
+		{"clean", ""},
+		{"ignored", "ignored.txt"},
+		{"untracked", "draft.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			th, err := h.svc.ThreadStart(ctx, service.StartThreadParams{
+				Project: "dashboard", Title: tc.name, Prompt: "review",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.file != "" {
+				if err := os.WriteFile(filepath.Join(th.WorktreePath, tc.file), []byte("draft"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := service.CloseThreadParams{Thread: th.URI}
+			closed, err := h.svc.ThreadClose(p)
+			if tc.name == "untracked" {
+				if err == nil || !strings.Contains(err.Error(), tc.file) {
+					t.Fatalf("expected refusal listing %s, got %v", tc.file, err)
+				}
+				current, readErr := h.svc.Store.GetThreadUnlocked(th.Project, th.ID)
+				if readErr != nil || current.State != th.State || current.PendingWorktreeRemove {
+					t.Fatalf("thread changed after refusal: %+v err=%v", current, readErr)
+				}
+				p.Force = true
+				closed, err = h.svc.ThreadClose(p)
+			}
+			if err != nil || closed.State != "closed" || !closed.WorktreeRemoved {
+				t.Fatalf("ThreadClose failed: %+v err=%v", closed, err)
+			}
+		})
+	}
+}
+
 func TestLifecycleLongTurnWatchAndWakeups(t *testing.T) {
 	h := setupHarness(t)
 	ctx := context.Background()
