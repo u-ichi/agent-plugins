@@ -8,7 +8,7 @@ description: projects-core でClaude Projects の新しいプロジェクトを�
 コマンドの実体は plugin の `tools/projects-core` である。`Skill` ツールの出力先頭に `Base directory for this skill: <dir>` があるときは `<dir>/../../tools/projects-core` を呼べる。インストール先を探して呼ぶときは次のコマンドを使う（以下、本文ではコマンドを `projects-core` と書く）。
 
 ```sh
-"$(sh -c 'ls -td ~/.claude/plugins/synced/*/projects-core*/tools ~/.claude/plugins/cache/*/projects-core*/*/tools ~/.claude/plugins/*/*/projects-core*/tools ~/.claude/plugins/marketplaces/*/plugins/projects-core/tools 2>/dev/null | head -1')/projects-core"
+"$(sh -c 'ls -td ~/.claude/plugins/synced/*/projects-core*/tools/projects-core ~/.claude/plugins/cache/*/projects-core*/*/tools/projects-core ~/.claude/plugins/*/*/projects-core*/tools/projects-core ~/.claude/plugins/marketplaces/*/plugins/projects-core/tools/projects-core 2>/dev/null | head -1')"
 ```
 
 使い方は次のとおりである。
