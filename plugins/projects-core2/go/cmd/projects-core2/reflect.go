@@ -23,12 +23,14 @@ const (
 )
 
 type state struct {
-	dir         string
-	repo        string
-	project     string
-	target      string
-	orcaProject string
-	requestOnly bool
+	dir          string
+	repo         string
+	project      string
+	target       string
+	orcaProject  string
+	repoDir      string
+	savedRepoDir string
+	requestOnly  bool
 }
 
 func (s state) read(name string) (string, error) {
@@ -79,7 +81,7 @@ func (s state) unchanged(ref string) bool {
 	if err != nil {
 		return false
 	}
-	c, err := findRepo(s.repo)
+	c, err := findRepo(s.repo, s.repoDir, s.savedRepoDir)
 	if err != nil {
 		return false
 	}
@@ -123,10 +125,7 @@ func orcaProjectsBin() (string, bool) {
 	}
 	var candidates []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates,
-			filepath.Join(home, ".local", "bin", "orca-projects"),
-			filepath.Join(home, "agent", "projects", "orca-projects", "tools", "orca-projects"),
-		)
+		candidates = append(candidates, filepath.Join(home, ".local", "bin", "orca-projects"))
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "orca-projects"))
@@ -161,7 +160,7 @@ func runOrcaProjectsUpdate(bin, orcaProject, instructionsFile, repoDir, sha stri
 }
 
 func (s state) reflect() (string, error) {
-	c, err := findRepo(s.repo)
+	c, err := findRepo(s.repo, s.repoDir, s.savedRepoDir)
 	if err != nil {
 		return "", err
 	}

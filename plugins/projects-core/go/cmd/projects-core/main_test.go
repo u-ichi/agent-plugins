@@ -469,42 +469,45 @@ func TestEmptyInstructions(t *testing.T) {
 	}
 }
 
-func TestDarwinRepoSearchScope(t *testing.T) {
+func TestExplicitRepoDirAndDarwinNoScan(t *testing.T) {
 	f := setup(t)
-	home := filepath.Join(f.root, "darwin-home")
-	projectsDir := filepath.Join(home, "agent", "projects")
-	expected := filepath.Join(projectsDir, "claude-projects-config")
-	mustGit(t, "", "clone", "-q", f.bare, expected)
-	mustGit(t, expected, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
+	customRepo := filepath.Join(f.root, "custom-workspace", "my-config-clone")
+	mustGit(t, "", "clone", "-q", f.bare, customRepo)
+	mustGit(t, customRepo, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
 
-	outsideDesktop := filepath.Join(home, "Desktop", "claude-projects-config")
-	mustGit(t, "", "clone", "-q", f.bare, outsideDesktop)
-	mustGit(t, outsideDesktop, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
-
-	scope, err := repoSearchRootsFor("darwin", home, "")
+	darwinScope, err := repoSearchScopeFor("darwin", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !scope.shallow {
-		t.Fatalf("expected shallow=true on darwin default scope")
+	if len(darwinScope.roots) != 0 || !darwinScope.checkCWD {
+		t.Fatalf("expected empty roots and checkCWD=true on darwin, got %+v", darwinScope)
 	}
-	if len(scope.roots) != 1 || scope.roots[0] != projectsDir {
-		t.Fatalf("got darwin roots %v; want [%s]", scope.roots, projectsDir)
+	if got := findLocalRepos(repoName, darwinScope, filepath.Join(customRepo, "projects")); len(got) != 1 || got[0] != customRepo {
+		t.Fatalf("expected cwd walk-up to find %s, got %v", customRepo, got)
 	}
-	found := findLocalRepos(repoName, scope)
-	if len(found) != 1 || found[0] != expected {
-		t.Fatalf("got found %v; want [%s]", found, expected)
+	if got := findLocalRepos(repoName, darwinScope, f.root); len(got) != 0 {
+		t.Fatalf("expected no scan outside cwd on darwin, got %v", got)
 	}
 
-	overrideScope, err := repoSearchRootsFor("darwin", home, filepath.Join(home, "Desktop"))
-	if err != nil {
+	t.Setenv("PROJECTS_CORE_REPO_ROOT", "")
+	f.cli(1, "", "init", "--repo", repoName, "--project", leaf, "--repo-dir", f.root)
+	f.cli(0, "", "init", "--repo", repoName, "--project", leaf, "--repo-dir", customRepo)
+	equal(t, strings.TrimSpace(read(t, f.state+"/repo-dir")), customRepo)
+
+	unrelatedDir := filepath.Join(f.root, "unrelated")
+	if err := os.MkdirAll(unrelatedDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if overrideScope.shallow {
-		t.Fatalf("expected shallow=false when PROJECTS_CORE_REPO_ROOT is explicitly set")
+	cmd := exec.Command(f.bin, "reflect")
+	cmd.Dir = unrelatedDir
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.HasPrefix(string(out), "反映 ") || strings.Contains(string(out), "失敗:") {
+		t.Fatalf("unexpected reflect result: %v, %q", err, out)
 	}
-	overrideFound := findLocalRepos(repoName, overrideScope)
-	if len(overrideFound) != 1 || overrideFound[0] != outsideDesktop {
-		t.Fatalf("got override found %v; want [%s]", overrideFound, outsideDesktop)
+	if exists(filepath.Join(f.root, "projects-core", "claude-projects-config")) {
+		t.Fatalf("expected saved repo-dir to be used without cloning into TMPDIR cache")
 	}
+
+	f.cli(0, "", "init", "--remove")
+	absent(t, f.state+"/repo-dir")
 }

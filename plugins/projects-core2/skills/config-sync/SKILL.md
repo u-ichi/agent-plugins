@@ -14,7 +14,7 @@ description: projects-core2 で Claude Projects または orca-projects の新�
 使い方は次のとおりである。
 
 ```text
-usage: projects-core2 {init --repo <owner>/<name> --project <directory> [--target claude|orca] [--orca-project <name>] [--current <file>] | init --remove [--orca-project <name>] | reflect [--orca-project <name>] [--request-only] | record-applied [--orca-project <name>] [--file <path>] | instructions-unchanged [--orca-project <name>] [ref] | instruction-size [--repo <owner>/<name>] [--target claude|orca|all] [--orca-max-bytes <bytes>] | bind-worktree --cwd <dir> --instructions <file> [--skills-root <dir>] [--project <name>] | bind-worktree --unbind --cwd <dir> | resolve-worktree --cwd <dir> | hook config-sync | hook instruction-refresh [1|2]}
+usage: projects-core2 {init --repo <owner>/<name> --project <directory> [--target claude|orca] [--orca-project <name>] [--repo-dir <dir>] [--current <file>] | init --remove [--orca-project <name>] | reflect [--orca-project <name>] [--repo-dir <dir>] [--request-only] | record-applied [--orca-project <name>] [--file <path>] | instructions-unchanged [--orca-project <name>] [--repo-dir <dir>] [ref] | instruction-size [--repo <owner>/<name>] [--target claude|orca|all] [--orca-max-bytes <bytes>] | bind-worktree --cwd <dir> --instructions <file> [--skills-root <dir>] [--project <name>] | bind-worktree --unbind --cwd <dir> | resolve-worktree --cwd <dir> | hook config-sync | hook instruction-refresh [1|2]}
 ```
 
 状態の保存先は対象環境によって決まる。
@@ -38,7 +38,7 @@ usage: projects-core2 {init --repo <owner>/<name> --project <directory> [--targe
 
 `u-ichi/agent-host` 管理下のホストでは、設定リポジトリの `projects/<P>/settings.md` に `| Orca ホスト | <ホスト名> |` を書いて `main` に merge すると、`agent-host setup apply` が Bot の無人作成（`--ensure-bot --ensure-hourly`）と以下の `init`・`reflect` を自動実行する。手動検証や単体環境で直接実行する場合の手順は次のとおりである。
 
-1. 設定リポジトリ `<owner>/<name>` の clone がローカル検索対象（macOS では `$HOME/agent/projects`、Linux では `/home/*`・`$HOME`・`$HOME/agent`、または `PROJECTS_CORE2_REPO_ROOT`）にあることと、`<directory>` を確認する。
+1. 設定リポジトリ `<owner>/<name>` のローカル clone パス（`init --repo-dir <dir>` で状態に記録可能、未指定時は `PROJECTS_CORE2_REPO_ROOT`・現在の作業ツリー・Linux の `/home/*`・未検出時は一時キャッシュへ clone）と `<directory>` を確認する。
 2. `orca-projects project update-settings --project <orca_project> --title <表示名> --config-repo <owner>/<name> --config-project-dir <directory> --bot <orca_project> --ensure-bot --ensure-hourly` でプロジェクト台帳・Orca Bot・毎時自動化を収束させる。
 3. 切り替え前の指示ファイルを控えたい場合は `--current <file>` を付けて、`projects-core2 init --repo <owner>/<name> --project <directory> --target orca --orca-project <orca_project>` を実行する。
 4. `projects-core2 reflect --orca-project <orca_project>` を実行する。

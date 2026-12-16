@@ -14,7 +14,7 @@ description: projects-core でClaude Projects の新しいプロジェクトを�
 使い方は次のとおりである。
 
 ```text
-usage: projects-core {init --repo <owner>/<name> --project <directory> [--current <file>] | init --remove | reflect | instructions-unchanged [ref] | instruction-size [--repo <owner>/<name>] | hook config-sync}
+usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-dir <dir>] [--current <file>] | init --remove | reflect [--repo-dir <dir>] | instructions-unchanged [--repo-dir <dir>] [ref] | instruction-size [--repo <owner>/<name>] | hook config-sync}
 ```
 
 - 状態は共有フォルダ `/mnt/project-files/projects-core/` に置かれ（環境変数 `PROJECTS_CORE_DIR` で変えられる）、プロジェクトごとに別の場所になる。そのため `init` と `reflect` は必ず対象プロジェクトの中のセッションで実行する。

@@ -13,7 +13,7 @@ import (
 	"unicode/utf16"
 )
 
-type state struct{ dir, repo, project string }
+type state struct{ dir, repo, project, repoDir, savedRepoDir string }
 
 func (s state) read(name string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(s.dir, name))
@@ -56,7 +56,7 @@ func (s state) unchanged(ref string) bool {
 	if err != nil {
 		return false
 	}
-	c, err := findRepo(s.repo)
+	c, err := findRepo(s.repo, s.repoDir, s.savedRepoDir)
 	if err != nil {
 		return false
 	}
@@ -77,7 +77,7 @@ type requestRecord struct {
 }
 
 func (s state) reflect() (string, error) {
-	c, err := findRepo(s.repo)
+	c, err := findRepo(s.repo, s.repoDir, s.savedRepoDir)
 	if err != nil {
 		return "", err
 	}

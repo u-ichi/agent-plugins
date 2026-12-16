@@ -698,84 +698,82 @@ func TestBindAndResolveWorktree(t *testing.T) {
 	f.cli(1, "", "resolve-worktree", "--cwd", nested)
 }
 
-func TestDarwinRepoSearchScope(t *testing.T) {
+func TestExplicitRepoDirAndDarwinNoScan(t *testing.T) {
 	f := setup(t)
-	home := filepath.Join(f.root, "darwin-home")
-	projectsDir := filepath.Join(home, "agent", "projects")
-	expected := filepath.Join(projectsDir, "project-settings")
-	mustGit(t, "", "clone", "-q", f.bare, expected)
-	mustGit(t, expected, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
+	customParent := filepath.Join(f.root, "custom-workspace")
+	customRepo := filepath.Join(customParent, "my-config-clone")
+	mustGit(t, "", "clone", "-q", f.bare, customRepo)
+	mustGit(t, customRepo, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
 
-	// Clones placed outside $HOME/agent/projects (such as $HOME/Desktop or nested under $HOME/agent) must not be scanned on darwin.
-	outsideDesktop := filepath.Join(home, "Desktop", "project-settings")
-	mustGit(t, "", "clone", "-q", f.bare, outsideDesktop)
-	mustGit(t, outsideDesktop, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
+	// macOS default scope never scans /home/* or $HOME; it only checks cwd when no explicit root is given.
+	darwinScope, err := repoSearchScopeFor("darwin", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(darwinScope.roots) != 0 || !darwinScope.checkCWD {
+		t.Fatalf("expected empty roots and checkCWD=true on darwin, got %+v", darwinScope)
+	}
+	if got := findLocalRepos(repoName, darwinScope, filepath.Join(customRepo, "projects")); len(got) != 1 || got[0] != customRepo {
+		t.Fatalf("expected cwd walk-up to find %s, got %v", customRepo, got)
+	}
+	if got := findLocalRepos(repoName, darwinScope, f.root); len(got) != 0 {
+		t.Fatalf("expected no scan outside cwd on darwin, got %v", got)
+	}
 
-	outsideAgent := filepath.Join(home, "agent", "project-settings")
-	mustGit(t, "", "clone", "-q", f.bare, outsideAgent)
-	mustGit(t, outsideAgent, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
-
-	// Nested directories inside a sibling git repo under $HOME/agent/projects must not be scanned either.
-	siblingRepo := filepath.Join(projectsDir, "other-repo")
+	// Explicit PROJECTS_CORE2_REPO_ROOT searches the specified root without recursing into sibling git repos.
+	siblingRepo := filepath.Join(customParent, "sibling-repo")
 	mustGit(t, "", "clone", "-q", f.bare, siblingRepo)
 	nestedInsideSibling := filepath.Join(siblingRepo, "project-settings")
 	mustGit(t, "", "clone", "-q", f.bare, nestedInsideSibling)
 	mustGit(t, nestedInsideSibling, "remote", "set-url", "origin", "https://github.com/"+repoName+".git")
 
-	scope, err := repoSearchRootsFor("darwin", home, "", "")
+	envScope, err := repoSearchScopeFor("darwin", customParent, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !scope.shallow {
-		t.Fatalf("expected shallow=true on darwin default scope")
+	if envScope.checkCWD {
+		t.Fatalf("expected checkCWD=false when explicit env root is set")
 	}
-	if len(scope.roots) != 1 || scope.roots[0] != projectsDir {
-		t.Fatalf("got darwin roots %v; want [%s]", scope.roots, projectsDir)
-	}
-	found := findLocalRepos(repoName, scope)
-	if len(found) != 1 || found[0] != expected {
-		t.Fatalf("got found %v; want [%s]", found, expected)
+	if got := findLocalRepos(repoName, envScope, customRepo); len(got) != 0 {
+		t.Fatalf("expected sibling git repo internals not to be scanned, got %v", got)
 	}
 
-	emptyHomeScope, err := repoSearchRootsFor("darwin", "", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(emptyHomeScope.roots) != 0 || !emptyHomeScope.shallow {
-		t.Fatalf("expected empty shallow scope for empty HOME on darwin, got %+v", emptyHomeScope)
-	}
+	// CLI --repo-dir on init persists repo-dir so later reflect/instructions-unchanged work without scanning.
+	t.Setenv("PROJECTS_CORE2_REPO_ROOT", "")
+	t.Setenv("PROJECTS_CORE_REPO_ROOT", "")
 
-	// Explicit PROJECTS_CORE2_REPO_ROOT overrides darwin default.
-	overrideScope, err := repoSearchRootsFor("darwin", home, filepath.Join(home, "Desktop"), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if overrideScope.shallow {
-		t.Fatalf("expected shallow=false when PROJECTS_CORE2_REPO_ROOT is explicitly set")
-	}
-	overrideFound := findLocalRepos(repoName, overrideScope)
-	if len(overrideFound) != 1 || overrideFound[0] != outsideDesktop {
-		t.Fatalf("got override found %v; want [%s]", overrideFound, outsideDesktop)
-	}
+	// Invalid explicit --repo-dir fails fast instead of falling back.
+	f.cli(1, "", "init", "--repo", repoName, "--project", leaf, "--repo-dir", f.root)
 
-	// Linux default retains $HOME and $HOME/agent without setting shallow=true.
-	linuxScope, err := repoSearchRootsFor("linux", home, "", "")
-	if err != nil {
+	f.cli(0, "", "init", "--repo", repoName, "--project", leaf, "--repo-dir", customRepo)
+	equal(t, strings.TrimSpace(read(t, f.state+"/repo-dir")), customRepo)
+
+	// Run reflect from an unrelated working directory; saved repo-dir resolves directly without env or scanning.
+	unrelatedDir := filepath.Join(f.root, "unrelated")
+	if err := os.MkdirAll(unrelatedDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if linuxScope.shallow {
-		t.Fatalf("expected shallow=false on linux default scope")
-	}
-	hasHome, hasAgent := false, false
-	for _, r := range linuxScope.roots {
-		if r == home {
-			hasHome = true
+	runIn := func(dir string, code int, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(f.bin, args...)
+		cmd.Dir = dir
+		var detail strings.Builder
+		cmd.Stderr = &detail
+		out, err := cmd.Output()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
+			t.Fatalf("%v: %v, %s, %s", args, err, out, detail.String())
 		}
-		if r == filepath.Join(home, "agent") {
-			hasAgent = true
-		}
+		return string(out)
 	}
-	if !hasHome || !hasAgent {
-		t.Fatalf("expected linux default scope to include HOME and HOME/agent, got %v", linuxScope.roots)
+	out := runIn(unrelatedDir, 0, "reflect")
+	if !strings.HasPrefix(out, "反映 ") || strings.Contains(out, "失敗:") {
+		t.Fatalf("unexpected reflect output: %q", out)
 	}
+	if exists(filepath.Join(f.root, "projects-core2", "project-settings")) {
+		t.Fatalf("expected saved repo-dir to be used without cloning into TMPDIR cache")
+	}
+
+	// init --remove removes saved repo-dir.
+	f.cli(0, "", "init", "--remove")
+	absent(t, f.state+"/repo-dir")
 }
