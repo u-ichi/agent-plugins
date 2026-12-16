@@ -1,6 +1,6 @@
 # projects-core2
 
-`projects-core2` は、1つの設定リポジトリに置いた指示（`AGENTS.md` と任意の環境別 `AGENTS.claude.md`・`AGENTS.orca.md`）と plugin（skill・hook・output style）を、Claude Projects とローカルの `orca-projects` の両方へ継続的に反映する plugin である。
+`projects-core2` は、1つの設定リポジトリに置いた指示（`AGENTS.md` と任意の環境別 `AGENTS.claude.md`・`AGENTS.orca.md`）と plugin（skill・hook・output style）を、Claude Projects とローカルの [`orca-projects`](https://github.com/u-ichi/orca-projects) の両方へ継続的に反映する plugin である。
 
 既存の `projects-core` をそのまま残した増設 plugin であり、Claude Projects の 16,000 文字上限検査・コーディネーターへの更新依頼・compact 後の復元を維持しながら、`orca-projects` への直接反映と 4 種類のエージェント（Claude Code・Codex・Antigravity・Pi）での初期指示差し込みと実行中の更新反映に対応する。
 
@@ -89,9 +89,9 @@ projects-core2 init --remove [--orca-project <name>]
 2. `https://claude.ai/customize/plugins` で marketplace `u-ichi/agent-plugins` を追加し、`projects-core2` を有効にする（既存の `projects-core` とは同じプロジェクトで同時に有効にせず、移行するプロジェクトから切り替える）。
 3. 対象プロジェクトの project chat で skill `config-sync` に従って `init` と `reflect` を実行する。
 
-### Orca プロジェクト（`orca-projects`）
+### Orca プロジェクト（`u-ichi/orca-projects`）
 
-`u-ichi/agent-host` が管理するホストでは、設定リポジトリの `projects/<P>/settings.md` に `| Orca ホスト | <ホスト名> |` を追加して `main` に merge するだけで、定期同期（`agent-host setup apply`）が Bot の初回作成（`orca-projects project update-settings --ensure-bot --ensure-hourly`）、`projects-core2 init --target orca`、`projects-core2 reflect` まで無人で自動収束させる。以降も 15 分ごとのホスト同期と毎時の `orca-projects hourly precheck` が `projects-core2 reflect --orca-project <P>` を実行し、指示・skill・`SOUL.md` を最新に保つ。
+単独リポジトリ [`u-ichi/orca-projects`](https://github.com/u-ichi/orca-projects) と `u-ichi/agent-host` が入ったホストでは、設定リポジトリの `projects/<P>/settings.md` に `| Orca ホスト | <ホスト名> |` を追加して `main` に merge するだけで、定期同期（`agent-host setup apply`）が Bot の初回作成（`orca-projects project update-settings --ensure-bot --ensure-hourly`）、`projects-core2 init --target orca`、`projects-core2 reflect` まで無人で自動収束させる。以降も 15 分ごとのホスト同期と毎時の `orca-projects hourly precheck` が `projects-core2 reflect --orca-project <P>` を実行し、指示・skill・`SOUL.md` を最新に保つ。
 
 ### ローカルの 4 エージェント（Claude Code・Codex・Antigravity・Pi）
 
