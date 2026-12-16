@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 const DefaultMacAppOrcaBin = "/Applications/Orca.app/Contents/Resources/bin/orca"
@@ -80,9 +81,10 @@ type WorktreeInfo struct {
 }
 
 type Client struct {
-	Bin         string
-	Environment string
-	TempDir     string
+	Bin            string
+	Environment    string
+	TempDir        string
+	StartupTimeout time.Duration
 }
 
 func ResolveBinary() (string, error) {
@@ -422,35 +424,42 @@ func (c *Client) ResolveBotChatSessionID(ctx context.Context, botName, preferred
 		return StripSessionPrefix(pref), nil
 	}
 	out, err := c.run(ctx, "bot", "chats", "--bot", bot, "--json")
-	if err != nil {
-		return "", err
-	}
-	res, err := unwrapEnvelope(out)
-	if err != nil {
-		return "", err
-	}
-	chats, ok := res["chats"].([]any)
-	if !ok || len(chats) == 0 {
-		return "", fmt.Errorf("bot %q has no active chats", bot)
-	}
-
-	for _, item := range chats {
-		m, ok := item.(map[string]any)
-		if !ok || m == nil {
-			continue
+	if err == nil {
+		if res, uErr := unwrapEnvelope(out); uErr == nil {
+			if chats, ok := res["chats"].([]any); ok && len(chats) > 0 {
+				for _, item := range chats {
+					m, ok := item.(map[string]any)
+					if !ok || m == nil {
+						continue
+					}
+					if closed, _ := m["closed"].(bool); closed {
+						continue
+					}
+					cid := firstString(m, "id", "orcaSessionId", "sessionId")
+					if cid == "" {
+						continue
+					}
+					if home, _ := m["home"].(bool); home {
+						return StripSessionPrefix(cid), nil
+					}
+				}
+				if sid, openErr := c.OpenBotHomeChatRPC(ctx, bot); openErr == nil && sid != "" {
+					return sid, nil
+				}
+				return "", fmt.Errorf("bot %q has no open Home Chat", bot)
+			}
+			if sid, openErr := c.OpenBotHomeChatRPC(ctx, bot); openErr == nil && sid != "" {
+				return sid, nil
+			}
+			return "", fmt.Errorf("bot %q has no active chats", bot)
+		} else {
+			err = uErr
 		}
-		if closed, _ := m["closed"].(bool); closed {
-			continue
-		}
-		cid := firstString(m, "id", "orcaSessionId", "sessionId")
-		if cid == "" {
-			continue
-		}
-		if home, _ := m["home"].(bool); home {
-			return StripSessionPrefix(cid), nil
-		}
 	}
-	return "", fmt.Errorf("bot %q has no open Home Chat", bot)
+	if sid, openErr := c.OpenBotHomeChatRPC(ctx, bot); openErr == nil && sid != "" {
+		return sid, nil
+	}
+	return "", err
 }
 
 func (c *Client) TerminalRename(ctx context.Context, termHandle, title string) error {

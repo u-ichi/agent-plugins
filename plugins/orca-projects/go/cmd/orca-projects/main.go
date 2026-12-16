@@ -201,14 +201,14 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 
 	case "create", "update-settings":
 		var (
-			name, title, configRepo, configProjectDir, configRepoDir string
-			botName, coordAgent, threadAgent, defaultRepo, projRoot  string
-			threadModel, threadEffort                                string
-			inst, instFile, skillsSrc, sha                           string
-			mcpAdds, agentDefaultsRaw                                multiFlag
-			registerBotTools, ensureHourly, disableHourly, asJSON    bool
-			hourlyMinuteVal                                          int
-			hasHourlyMinute                                          bool
+			name, title, configRepo, configProjectDir, configRepoDir         string
+			botName, coordAgent, threadAgent, defaultRepo, projRoot          string
+			threadModel, threadEffort                                        string
+			inst, instFile, skillsSrc, sha                                   string
+			mcpAdds, agentDefaultsRaw                                        multiFlag
+			registerBotTools, ensureBot, ensureHourly, disableHourly, asJSON bool
+			hourlyMinuteVal                                                  int
+			hasHourlyMinute                                                  bool
 		)
 		fs.StringVar(&name, "project", "", "")
 		fs.StringVar(&name, "name", "", "")
@@ -230,6 +230,7 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 		fs.StringVar(&sha, "sha", "", "")
 		fs.Var(&mcpAdds, "mcp-add", "")
 		fs.BoolVar(&registerBotTools, "register-bot-tools", false, "")
+		fs.BoolVar(&ensureBot, "ensure-bot", false, "")
 		fs.BoolVar(&ensureHourly, "ensure-hourly", false, "")
 		fs.BoolVar(&disableHourly, "disable-hourly", false, "")
 		fs.Func("hourly-minute", "", func(v string) error {
@@ -287,6 +288,7 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 				SHA:                 sha,
 				MCPServers:          specs,
 				RegisterBotTools:    registerBotTools,
+				EnsureBot:           ensureBot,
 				HourlyMinute:        hourlyMinutePtr,
 				HourlyEnabled:       hourlyEnabledPtr,
 				EnsureHourly:        ensureHourly || disableHourly,
@@ -312,6 +314,7 @@ func runProject(ctx context.Context, args []string, stdout io.Writer) (int, erro
 				SHA:                 sha,
 				MCPServers:          specs,
 				RegisterBotTools:    registerBotTools,
+				EnsureBot:           ensureBot,
 				HourlyMinute:        hourlyMinutePtr,
 				HourlyEnabled:       hourlyEnabledPtr,
 				EnsureHourly:        ensureHourly || disableHourly,

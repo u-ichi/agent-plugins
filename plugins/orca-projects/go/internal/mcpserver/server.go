@@ -315,6 +315,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SHA                 string                              `json:"sha"`
 			MCPServers          []store.MCPServerSpec               `json:"mcp_servers"`
 			RegisterBotTools    bool                                `json:"register_bot_tools"`
+			EnsureBot           bool                                `json:"ensure_bot"`
 			HourlyMinute        *int                                `json:"hourly_minute"`
 			HourlyEnabled       *bool                               `json:"hourly_enabled"`
 			EnsureHourly        bool                                `json:"ensure_hourly"`
@@ -342,6 +343,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SHA:                 a.SHA,
 			MCPServers:          a.MCPServers,
 			RegisterBotTools:    a.RegisterBotTools,
+			EnsureBot:           a.EnsureBot,
 			HourlyMinute:        a.HourlyMinute,
 			HourlyEnabled:       a.HourlyEnabled,
 			EnsureHourly:        a.EnsureHourly,
@@ -368,6 +370,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SHA                 string                              `json:"sha"`
 			MCPServers          []store.MCPServerSpec               `json:"mcp_servers"`
 			RegisterBotTools    bool                                `json:"register_bot_tools"`
+			EnsureBot           bool                                `json:"ensure_bot"`
 			HourlyMinute        *int                                `json:"hourly_minute"`
 			HourlyEnabled       *bool                               `json:"hourly_enabled"`
 			EnsureHourly        bool                                `json:"ensure_hourly"`
@@ -395,6 +398,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SHA:                 a.SHA,
 			MCPServers:          a.MCPServers,
 			RegisterBotTools:    a.RegisterBotTools,
+			EnsureBot:           a.EnsureBot,
 			HourlyMinute:        a.HourlyMinute,
 			HourlyEnabled:       a.HourlyEnabled,
 			EnsureHourly:        a.EnsureHourly,
@@ -821,6 +825,8 @@ func toolDefinitions(cur *service.CurrentThreadResponse) []map[string]any {
 				"instructions_file":     strProp("初期プロジェクト指示ファイルのパス"),
 				"sha":                   strProp("反映元の commit SHA"),
 				"register_bot_tools":    boolProp("mcp_servers を orca bot tools add で登録するか"),
+				"ensure_bot":            boolProp("Orca の Unix ソケット JSON-RPC で Bot を無人作成・設定同期するか"),
+				"ensure_hourly":         boolProp("毎時の処理の Orca 自動化を登録・更新するか"),
 			}, "project"),
 		},
 		{
@@ -840,6 +846,8 @@ func toolDefinitions(cur *service.CurrentThreadResponse) []map[string]any {
 				"instructions":          strProp("新しいプロジェクト指示全文"),
 				"instructions_file":     strProp("新しいプロジェクト指示ファイルのパス"),
 				"sha":                   strProp("反映元の commit SHA"),
+				"ensure_bot":            boolProp("Orca の Unix ソケット JSON-RPC で Bot を無人作成・設定同期するか"),
+				"ensure_hourly":         boolProp("毎時の処理の Orca 自動化を登録・更新するか"),
 			}, "project"),
 		},
 		{

@@ -89,6 +89,10 @@ projects-core2 init --remove [--orca-project <name>]
 2. `https://claude.ai/customize/plugins` で marketplace `u-ichi/agent-plugins` を追加し、`projects-core2` を有効にする（既存の `projects-core` とは同じプロジェクトで同時に有効にせず、移行するプロジェクトから切り替える）。
 3. 対象プロジェクトの project chat で skill `config-sync` に従って `init` と `reflect` を実行する。
 
+### Orca プロジェクト（`orca-projects`）
+
+`u-ichi/agent-host` が管理するホストでは、設定リポジトリの `projects/<P>/settings.md` に `| Orca ホスト | <ホスト名> |` を追加して `main` に merge するだけで、定期同期（`agent-host setup apply`）が Bot の初回作成（`orca-projects project update-settings --ensure-bot --ensure-hourly`）、`projects-core2 init --target orca`、`projects-core2 reflect` まで無人で自動収束させる。以降も 15 分ごとのホスト同期と毎時の `orca-projects hourly precheck` が `projects-core2 reflect --orca-project <P>` を実行し、指示・skill・`SOUL.md` を最新に保つ。
+
 ### ローカルの 4 エージェント（Claude Code・Codex・Antigravity・Pi）
 
 - Claude Code: plugin として有効にするか、`~/.claude/settings.json` の `hooks` に `hooks/hooks.json` の内容を登録する。

@@ -1,9 +1,11 @@
 package service_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1052,5 +1054,147 @@ exit 0
 	openCoord, err := h.svc.OpenTarget(ctx, service.OpenTargetParams{Target: "orca://project/dashboard"})
 	if err != nil || openCoord.Kind != "coordinator" || openCoord.OrcaSessionID != "chat_home_coord" {
 		t.Fatalf("OpenTarget(coordinator) failed: res=%+v err=%v", openCoord, err)
+	}
+}
+
+func TestProjectEnsureBotAutoCreatesAndSyncsSoulAndTools(t *testing.T) {
+	h := setupHarness(t)
+	tmp := t.TempDir()
+	userData := filepath.Join(tmp, "userdata")
+	t.Setenv("ORCA_USER_DATA_PATH", userData)
+	// Clear ORCA_BOTS_DIR so ResolveBotsRoot derives <userData>/bots automatically from custom ORCA_USER_DATA_PATH.
+	t.Setenv("ORCA_BOTS_DIR", "")
+	h.svc.OrcaBotsDir = orcacli.ResolveBotsRoot("")
+
+	// Fake executable binaries so syncBotToolsJSON writes standard MCP servers into .orca/bot-tools.json.
+	fakeOrcaProjectsBin := filepath.Join(tmp, "orca-projects")
+	fakeAgentHostBin := filepath.Join(tmp, "agent-host")
+	for _, bin := range []string{fakeOrcaProjectsBin, fakeAgentHostBin} {
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("U1_ORCA_PROJECTS_BIN", fakeOrcaProjectsBin)
+	t.Setenv("U1_AGENT_HOST_BIN", fakeAgentHostBin)
+
+	sockDir := filepath.Join(tmp, "sock")
+	if err := os.MkdirAll(sockDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(sockDir, "s.sock")
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(sockDir); err != nil {
+		t.Fatal(err)
+	}
+	ln, listenErr := net.Listen("unix", "s.sock")
+	_ = os.Chdir(origWD)
+	if listenErr != nil {
+		t.Fatal(listenErr)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	if err := os.MkdirAll(userData, 0755); err != nil {
+		t.Fatal(err)
+	}
+	metaRaw, err := json.Marshal(map[string]any{
+		"authToken": "svc-token",
+		"transports": []map[string]string{
+			{"kind": "unix", "endpoint": sockPath},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userData, "orca-runtime.json"), metaRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var bots []orcacli.BotRecord
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			line, _ := bufio.NewReader(conn).ReadBytes('\n')
+			var req struct {
+				ID     string         `json:"id"`
+				Method string         `json:"method"`
+				Params map[string]any `json:"params"`
+			}
+			_ = json.Unmarshal(line, &req)
+			var res any
+			switch req.Method {
+			case "bots.list":
+				res = map[string]any{"bots": bots}
+			case "bots.create":
+				name, _ := req.Params["name"].(string)
+				agent, _ := req.Params["agent"].(string)
+				perm, _ := req.Params["permissionMode"].(string)
+				botDir := filepath.Join(userData, "bots", name)
+				_ = os.MkdirAll(filepath.Join(botDir, ".orca"), 0755)
+				_ = os.WriteFile(filepath.Join(botDir, "bot.json"), []byte(`{"id":"bot-product"}`), 0600)
+				rec := orcacli.BotRecord{
+					ID:             "bot-product",
+					Name:           name,
+					Folder:         name,
+					Agent:          agent,
+					PermissionMode: perm,
+				}
+				bots = append(bots, rec)
+				res = map[string]any{"bot": rec}
+			}
+			_ = json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "ok": true, "result": res})
+			_ = conn.Close()
+		}
+	}()
+
+	ctx := context.Background()
+	proj, err := h.svc.ProjectUpdateSettings(ctx, service.UpdateProjectParams{
+		Name:               "product-team",
+		Title:              "プロダクトチーム",
+		ConfigRepo:         "u-ichi/projects-core-config",
+		ConfigProjectDir:   "projects/product-team",
+		ConfigRepoDir:      h.configRepo,
+		BotName:            "product-team",
+		CoordinatorAgent:   "claude",
+		DefaultThreadAgent: "claude",
+		DefaultRepo:        "projects-core-config",
+		Instructions:       "# プロダクト ルール\n原文: u-ichi/projects-core-config@0904429（AGENTS.md）\n",
+		SHA:                "0904429",
+		EnsureBot:          true,
+	})
+	if err != nil {
+		t.Fatalf("ProjectUpdateSettings(EnsureBot=true) failed: %v", err)
+	}
+	if proj.BotFolder != "product-team" {
+		t.Fatalf("proj.BotFolder = %q, want product-team", proj.BotFolder)
+	}
+
+	botDir := filepath.Join(userData, "bots", "product-team")
+	soulBytes, err := os.ReadFile(filepath.Join(botDir, "SOUL.md"))
+	if err != nil {
+		t.Fatalf("expected SOUL.md in auto-created bot folder: %v", err)
+	}
+	if !strings.Contains(string(soulBytes), "プロダクトチーム") || !strings.Contains(string(soulBytes), "# Coordinator Rules") {
+		t.Fatalf("SOUL.md missing compiled coordinator bundle:\n%s", string(soulBytes))
+	}
+
+	toolsBytes, err := os.ReadFile(filepath.Join(botDir, ".orca", "bot-tools.json"))
+	if err != nil {
+		t.Fatalf("expected .orca/bot-tools.json in auto-created bot folder: %v", err)
+	}
+	for _, wantTool := range []string{`"orca-projects"`, `"publicar_u-kt_com"`, `"publicar_clinial_co_jp"`} {
+		if !strings.Contains(string(toolsBytes), wantTool) {
+			t.Fatalf("bot-tools.json missing %s:\n%s", wantTool, string(toolsBytes))
+		}
+	}
+
+	bound, err := binding.Lookup(h.storeRoot, botDir)
+	if err != nil || bound == nil || bound.Project != "product-team" {
+		t.Fatalf("expected bot folder to be bound to product-team, got bound=%+v err=%v", bound, err)
 	}
 }

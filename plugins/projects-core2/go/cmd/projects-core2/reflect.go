@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	claudeMaxUnits       = 16000
-	defaultOrcaMaxBytes  = 65536
+	claudeMaxUnits      = 16000
+	defaultOrcaMaxBytes = 65536
 )
 
 type state struct {
@@ -116,6 +116,7 @@ func orcaProjectsBin() (string, bool) {
 		if st, err := os.Stat(env); err == nil && !st.IsDir() {
 			return env, true
 		}
+		return "", false
 	}
 	if resolved, err := exec.LookPath("orca-projects"); err == nil {
 		return resolved, true

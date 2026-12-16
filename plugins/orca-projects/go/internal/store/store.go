@@ -42,6 +42,7 @@ type ProjectRecord struct {
 	ConfigProjectDir    string                        `json:"config_project_dir,omitempty"`
 	ConfigRepoDir       string                        `json:"config_repo_dir,omitempty"`
 	BotName             string                        `json:"bot_name,omitempty"`
+	BotFolder           string                        `json:"bot_folder,omitempty"`
 	CoordinatorAgent    string                        `json:"coordinator_agent"`
 	DefaultThreadAgent  string                        `json:"default_thread_agent"`
 	DefaultThreadModel  string                        `json:"default_thread_model,omitempty"`

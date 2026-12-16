@@ -48,12 +48,7 @@ func New(st *store.Store, orca *orcacli.Client) *Service {
 	if st != nil && orca.TempDir == "" {
 		orca.TempDir = filepath.Join(st.Root, "tmp")
 	}
-	botsDir := strings.TrimSpace(os.Getenv("ORCA_BOTS_DIR"))
-	if botsDir == "" {
-		if home := binding.HomeDir(); home != "" {
-			botsDir = filepath.Join(home, ".orca", "bots")
-		}
-	}
+	botsDir := orcacli.ResolveBotsRoot("")
 	projectsRoot := strings.TrimSpace(os.Getenv("ORCA_PROJECTS_REPOS_ROOT"))
 	if projectsRoot == "" {
 		if home := binding.HomeDir(); home != "" {
@@ -94,6 +89,7 @@ type CreateProjectParams struct {
 	SHA                 string
 	MCPServers          []store.MCPServerSpec
 	RegisterBotTools    bool
+	EnsureBot           bool
 	HourlyMinute        *int
 	HourlyEnabled       *bool
 	EnsureHourly        bool
@@ -119,6 +115,7 @@ type UpdateProjectParams struct {
 	SHA                 string
 	MCPServers          []store.MCPServerSpec
 	RegisterBotTools    bool
+	EnsureBot           bool
 	HourlyMinute        *int
 	HourlyEnabled       *bool
 	EnsureHourly        bool
@@ -309,6 +306,9 @@ func (svc *Service) ProjectCreate(ctx context.Context, p CreateProjectParams) (*
 			UpdatedAt:           now,
 		}
 		if existing != nil {
+			if existing.BotName == rec.BotName {
+				rec.BotFolder = existing.BotFolder
+			}
 			rec.HourlyEnabled = existing.HourlyEnabled
 			rec.HourlyMinute = existing.HourlyMinute
 			rec.HourlyAutomationID = existing.HourlyAutomationID
@@ -348,6 +348,13 @@ func (svc *Service) ProjectCreate(ctx context.Context, p CreateProjectParams) (*
 	})
 	if err != nil {
 		return nil, err
+	}
+	if p.EnsureBot && created.BotName != "" {
+		ensuredRec, bErr := svc.ensureProjectBot(ctx, created)
+		if bErr != nil {
+			return created, bErr
+		}
+		created = ensuredRec
 	}
 	if p.RegisterBotTools && created.BotName != "" && len(p.MCPServers) > 0 {
 		for _, srv := range p.MCPServers {
@@ -420,7 +427,11 @@ func (svc *Service) ProjectUpdateSettings(ctx context.Context, p UpdateProjectPa
 			rec.ConfigRepoDir = strings.TrimSpace(p.ConfigRepoDir)
 		}
 		if strings.TrimSpace(p.BotName) != "" {
-			rec.BotName = strings.TrimSpace(p.BotName)
+			nextBot := strings.TrimSpace(p.BotName)
+			if rec.BotName != nextBot {
+				rec.BotFolder = ""
+			}
+			rec.BotName = nextBot
 		}
 		if normCoord != "" {
 			rec.CoordinatorAgent = normCoord
@@ -469,7 +480,11 @@ func (svc *Service) ProjectUpdateSettings(ctx context.Context, p UpdateProjectPa
 				return err
 			}
 		} else if _, statErr := os.Stat(rec.InstructionsPath); errors.Is(statErr, os.ErrNotExist) {
-			if err := store.WriteBytesAtomic(rec.InstructionsPath, []byte("# "+slug+"\n"), 0600); err != nil {
+			placeholder := "# " + slug + "\n"
+			if rec.Title != "" {
+				placeholder = "# " + rec.Title + "\n"
+			}
+			if err := store.WriteBytesAtomic(rec.InstructionsPath, []byte(placeholder), 0600); err != nil {
 				return err
 			}
 		}
@@ -484,6 +499,13 @@ func (svc *Service) ProjectUpdateSettings(ctx context.Context, p UpdateProjectPa
 	})
 	if err != nil {
 		return nil, err
+	}
+	if p.EnsureBot && updated.BotName != "" {
+		ensuredRec, bErr := svc.ensureProjectBot(ctx, updated)
+		if bErr != nil {
+			return updated, bErr
+		}
+		updated = ensuredRec
 	}
 	if p.RegisterBotTools && updated.BotName != "" && len(p.MCPServers) > 0 {
 		for _, srv := range p.MCPServers {
@@ -775,13 +797,72 @@ func copyDirectoryFiles(srcRoot, dstRoot string) error {
 	})
 }
 
+func (svc *Service) ensureProjectBot(ctx context.Context, rec *store.ProjectRecord) (*store.ProjectRecord, error) {
+	if rec == nil || strings.TrimSpace(rec.BotName) == "" {
+		return rec, nil
+	}
+	var coordModel, coordEffort string
+	if ad, ok := rec.AgentDefaults[rec.CoordinatorAgent]; ok {
+		coordModel = strings.TrimSpace(ad.Model)
+		coordEffort = strings.TrimSpace(ad.Effort)
+	}
+	botInfo, err := svc.Orca.EnsureBot(ctx, orcacli.BotEnsureOptions{
+		Name:           rec.BotName,
+		Agent:          rec.CoordinatorAgent,
+		Model:          coordModel,
+		Effort:         coordEffort,
+		PermissionMode: "full-access",
+	})
+	if err != nil {
+		return rec, fmt.Errorf("ensure bot %q for %q: %w", rec.BotName, rec.Name, err)
+	}
+	if botInfo.Dir != "" && strings.TrimSpace(os.Getenv("ORCA_BOTS_DIR")) == "" {
+		svc.OrcaBotsDir = filepath.Dir(botInfo.Dir)
+	}
+	var refreshed *store.ProjectRecord
+	lockErr := svc.Store.WithLock(func() error {
+		cur, gErr := svc.Store.GetProjectUnlocked(rec.Name)
+		if gErr != nil {
+			return gErr
+		}
+		changed := false
+		if strings.TrimSpace(botInfo.Name) != "" && cur.BotName != strings.TrimSpace(botInfo.Name) {
+			cur.BotName = strings.TrimSpace(botInfo.Name)
+			changed = true
+		}
+		if strings.TrimSpace(botInfo.Folder) != "" && cur.BotFolder != strings.TrimSpace(botInfo.Folder) {
+			cur.BotFolder = strings.TrimSpace(botInfo.Folder)
+			changed = true
+		}
+		if changed {
+			cur.UpdatedAt = svc.nowRFC3339()
+			if sErr := svc.Store.SaveProjectUnlocked(cur); sErr != nil {
+				return sErr
+			}
+		}
+		if bErr := svc.bindBotAndActiveThreadsUnlocked(cur); bErr != nil {
+			return bErr
+		}
+		refreshed = cur
+		return nil
+	})
+	if lockErr != nil {
+		return rec, lockErr
+	}
+	return refreshed, nil
+}
+
 func (svc *Service) bindBotAndActiveThreadsUnlocked(rec *store.ProjectRecord) error {
 	coordBundlePath, _, coordBundleContent, threadBundleContent, err := svc.compileRoleBundlesUnlocked(rec)
 	if err != nil {
 		return err
 	}
-	if rec.BotName != "" && svc.OrcaBotsDir != "" {
-		botDir := filepath.Join(svc.OrcaBotsDir, rec.BotName)
+	botFolder := strings.TrimSpace(rec.BotFolder)
+	if botFolder == "" {
+		botFolder = strings.TrimSpace(rec.BotName)
+	}
+	if botFolder != "" && svc.OrcaBotsDir != "" {
+		botDir := filepath.Join(svc.OrcaBotsDir, botFolder)
 		if st, err := os.Stat(botDir); err == nil && st.IsDir() {
 			if _, err := binding.Save(svc.Store.Root, botDir, coordBundlePath, rec.SkillsRoot, rec.Name); err != nil {
 				return fmt.Errorf("bind bot directory %s: %w", botDir, err)
