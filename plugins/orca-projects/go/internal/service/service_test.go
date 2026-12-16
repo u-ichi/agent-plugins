@@ -343,8 +343,12 @@ func TestFourAgentsCoordinatorAndThreads(t *testing.T) {
 	if _, err := os.Stat(syncedSkill); err != nil {
 		t.Fatalf("expected synced skill at %s: %v", syncedSkill, err)
 	}
+	wantCoordinator, err := binding.CanonicalPath(h.svc.Store.CoordinatorBundleFile("dashboard"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	botBind, err := binding.Lookup(h.storeRoot, filepath.Join(h.botsDir, "coordinator"))
-	if err != nil || botBind == nil || botBind.InstructionsPath != h.svc.Store.CoordinatorBundleFile("dashboard") {
+	if err != nil || botBind == nil || botBind.InstructionsPath != wantCoordinator {
 		t.Fatalf("expected bot directory binding to coordinator bundle: err=%v bind=%+v", err, botBind)
 	}
 	soulBytes, err := os.ReadFile(filepath.Join(h.botsDir, "coordinator", "SOUL.md"))
@@ -390,7 +394,10 @@ func TestFourAgentsCoordinatorAndThreads(t *testing.T) {
 		if err := os.MkdirAll(subDir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		wantInst := h.svc.Store.ThreadInstanceBundleFile("dashboard", th.ID)
+		wantInst, err := binding.CanonicalPath(h.svc.Store.ThreadInstanceBundleFile("dashboard", th.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
 		wb, err := binding.Lookup(h.storeRoot, subDir)
 		if err != nil || wb == nil || wb.Project != "dashboard" || wb.InstructionsPath != wantInst {
 			t.Fatalf("subdirectory binding lookup failed: wb=%+v wantInst=%s err=%v", wb, wantInst, err)
