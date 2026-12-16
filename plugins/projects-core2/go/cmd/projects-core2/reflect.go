@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	claudeMaxUnits       = 16000
-	defaultOrcaMaxBytes  = 65536
+	claudeMaxUnits      = 16000
+	defaultOrcaMaxBytes = 65536
 )
 
 type state struct {
@@ -116,16 +116,17 @@ func orcaProjectsBin() (string, bool) {
 		if st, err := os.Stat(env); err == nil && !st.IsDir() {
 			return env, true
 		}
+		return "", false
 	}
 	if resolved, err := exec.LookPath("orca-projects"); err == nil {
 		return resolved, true
 	}
 	var candidates []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates, filepath.Join(home, ".local", "bin", "orca-projects"))
-	}
-	if pluginRoot := strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_ROOT")); pluginRoot != "" {
-		candidates = append(candidates, filepath.Join(filepath.Dir(pluginRoot), "orca-projects", "tools", "orca-projects"))
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "bin", "orca-projects"),
+			filepath.Join(home, "agent", "projects", "orca-projects", "tools", "orca-projects"),
+		)
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "orca-projects"))
