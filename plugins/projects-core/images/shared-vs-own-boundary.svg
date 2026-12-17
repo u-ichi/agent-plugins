@@ -19,7 +19,7 @@
   <g data-name="ひな形リポジトリ">
     <rect x="28" y="54" width="464" height="72" rx="8" fill="#e8eef8" stroke="#1f56a8" stroke-width="2.5"/>
     <text x="260" y="84" text-anchor="middle" fill="#0f1b2d" font-size="16" font-weight="700">ひな形リポジトリ</text>
-    <text x="260" y="108" text-anchor="middle" fill="#4a5a70" font-size="14">plugins/example/ の見本と CI の確認</text>
+    <text x="260" y="108" text-anchor="middle" fill="#4a5a70" font-size="14">plugins/thread-conduct/ の見本と CI の確認</text>
   </g>
 
   <g data-name="projects-core の hook">

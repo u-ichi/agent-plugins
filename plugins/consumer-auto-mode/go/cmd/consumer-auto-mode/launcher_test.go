@@ -34,6 +34,10 @@ printf '%s\n' '#!/bin/sh' 'echo "{}"' > "$2"`,
 		}
 	}
 	t.Setenv("BUILD", "fail")
+	cfg := filepath.Join(dir, "config")
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	run("")
+	writeSettings(t, filepath.Join(cfg, "plugins/synced/account/example~g2/consumer-auto-mode/settings.json"), `{"autoMode":{"allow":["test"]}}`)
 	t.Setenv(prefix+"FILE", filepath.Join(dir, "missing"))
 	run("")
 	if _, err := os.Stat(filepath.Join(dir, "attempts")); !os.IsNotExist(err) {
@@ -56,5 +60,7 @@ printf '%s\n' '#!/bin/sh' 'echo "{}"' > "$2"`,
 	}); err != nil {
 		t.Fatal(err)
 	}
+	run("{}\n")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	run("{}\n")
 }

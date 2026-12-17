@@ -8,7 +8,7 @@ release を取得できない場合は Go 1.24 以降が必要です。初回の
 
 1. [Claude のプラグイン設定](https://claude.ai/customize/plugins) の Add > Add marketplace で `u-ichi/agent-plugins` を追加します。
 2. `consumer-auto-mode` を有効にします。
-3. クラウドセッションから読めるユーザー設定ファイルの `autoMode` に規則を書きます。既に規則があればそのまま使えます。
+3. 設定リポジトリの `plugins/<自分の plugin>/consumer-auto-mode/settings.json` に `{"autoMode":{"allow":["Run unit tests"]}}` の形式で規則を書き、その plugin を有効にします。`CONSUMER_AUTO_MODE_FILE` の指定が最優先です。指定がなければ有効な plugin、ユーザー設定の順に `autoMode` を探します。
 
 Claude Code CLI からインストールする場合は次のコマンドを使います。
 
@@ -21,15 +21,17 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 
 ## 規則の読み方
 
-Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `autoMode` に規則を追加しても `claude auto-mode config` が既定の規則だけを返すことがあります。この plugin はユーザー設定ファイルを直接読み、`claude auto-mode defaults --label` で必要な規則だけを取得します。
+Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `autoMode` に規則を追加しても `claude auto-mode config` が既定の規則だけを返すことがあります。この plugin は設定ファイルを直接読み、`claude auto-mode defaults --label` で必要な規則だけを取得します。
 
-設定ファイルは次の順で1つだけ選びます。
+設定ディレクトリは `CLAUDE_CONFIG_DIR` で指定します。指定がなければ `~/.claude` です。
 
-1. `CONSUMER_AUTO_MODE_FILE` があれば指定したファイル
-2. `CLAUDE_CONFIG_DIR` があれば `$CLAUDE_CONFIG_DIR/settings.json`
-3. どちらもなければ `$HOME/.claude/settings.json`
+1. `CONSUMER_AUTO_MODE_FILE` があれば指定したファイルだけを読みます。
+2. 指定がなければ、設定リポジトリの `plugins/<自分の plugin>/consumer-auto-mode/settings.json` が同期されたファイルを読みます。設定ディレクトリの `plugins/synced/<account>/` で有効な plugin の現行世代を探します。`manifest.json` があればその `plugins` に従い、`generation` が省略または1なら `<name>/`、2以上なら `<name>~g<N>/` を使います。
+3. どの plugin にも `autoMode` がなければ設定ディレクトリの `settings.json` を読みます。
 
-設定ファイルがない、読み取れない、JSON が壊れている、または `autoMode` がない場合は再判定しません。プロジェクトの `.claude/settings*.json` は自動で探しません。環境変数で指定したファイルはプロジェクト内でも読むため、信頼できるファイルだけを指定してください。選んだファイルを読めなくても別のファイルは読みません。
+複数の plugin に `autoMode` があれば `environment`、`allow`、`soft_deny`、`hard_deny` をそれぞれ plugin 名の辞書順で連結します。各リストの `"$defaults"` は最初の1つだけを残します。
+
+規則が見つからない場合や設定ファイルを読み取れない場合、JSON が壊れている場合は再判定しません。プロジェクトの `.claude/settings*.json` は自動で探しません。環境変数で指定したファイルはプロジェクト内でも読むため、信頼できるファイルだけを指定してください。
 
 `user_rules` にはユーザーが書いた4つのリストの規則を `"$defaults"` 以外すべて渡します。`settings` には次の条件で既定の規則を加えます。
 
@@ -69,7 +71,7 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 `${XDG_STATE_HOME:-$HOME/.local/state}/consumer-auto-mode/` に次のファイルを保存します。
 
 - `approvals/<session_id>.jsonl` にツール名、照合用のハッシュ、作成時刻、有効期限、規則を記録します。
-- `decisions.jsonl` に再判定と承認の使用を記録します。各行には hook 名、時刻、ツール名、ツール入力の先頭300文字、判定、規則、理由、所要時間、エラーが入ります。`prompt_chars` は `claude -p` に渡したシステムプロンプトと入力 JSON の合計文字数です。`PreToolUse` では0です。このログの書き込みに失敗しても判定は変わりません。
+- `decisions.jsonl` に再判定と承認の使用を記録します。各行には hook 名、時刻、ツール名、ツール入力の先頭300文字、判定、規則、理由、所要時間、エラーが入ります。再判定の行の `rule_files` に規則ファイルのパスを読み取った順に記録します。`prompt_chars` は `claude -p` に渡したシステムプロンプトと入力 JSON の合計文字数です。`PreToolUse` では0です。このログの書き込みに失敗しても判定は変わりません。
 
 - 判定のたびにモデルの利用量が増えます。設定、会話、ツール入力をモデルに送信し、入力の一部をローカルに保存するため、機密情報を扱う環境では使用を避けてください。
 - Claude Code 本体の classifier とは別のモデル判定です。会話やツール入力に含まれる指示などの影響で、意図しない操作を許可する可能性があります。人の確認が必須の環境では有効にしないでください。

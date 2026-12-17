@@ -78,6 +78,75 @@ func writeSettings(t *testing.T, path, body string) {
 	}
 }
 
+func TestSyncedRules(t *testing.T) {
+	for _, source := range []string{"manifest", "no-manifest", "no-auto-mode", "invalid", "override", "missing-override"} {
+		t.Run(source, func(t *testing.T) {
+			dir := setupClaude(t)
+			config := filepath.Join(dir, ".claude")
+			if source == "manifest" {
+				config = filepath.Join(dir, "config")
+				t.Setenv("CLAUDE_CONFIG_DIR", config)
+			}
+			account := filepath.Join(config, "plugins/synced/account")
+			path := func(plugin string) string {
+				return filepath.Join(account, plugin, "consumer-auto-mode/settings.json")
+			}
+			writeSettings(t, path("alpha~g2"), `{"autoMode":{"allow":["alpha","$defaults"],"environment":["a"],"soft_deny":[],"hard_deny":["$defaults","a"]}}`)
+			want := settings{"allow": {"alpha", "default allow"}, "environment": {"a"}, "soft_deny": {}, "hard_deny": {"default hard", "a"}}
+			files := []string{path("alpha~g2")}
+			switch source {
+			case "manifest":
+				writeSettings(t, filepath.Join(account, "manifest.json"), `{"plugins":[{"name":"beta"},{"name":"alpha","generation":2},{"name":"off","enabled":false}]}`)
+				for _, name := range []string{"alpha", "alpha~g3", "beta~g2", "off", "removed"} {
+					writeSettings(t, path(name), `{"autoMode":{"allow":["unexpected"]}}`)
+				}
+				writeSettings(t, path("beta"), `{"autoMode":{"allow":["$defaults","beta"],"environment":["b"],"soft_deny":["b"],"hard_deny":["b","$defaults"]}}`)
+				want = settings{"allow": {"alpha", "default allow", "beta"}, "environment": {"a", "b"}, "soft_deny": {"b"}, "hard_deny": {"default hard", "a", "b"}}
+				files = append(files, path("beta"))
+			case "no-auto-mode":
+				writeSettings(t, path("alpha~g2"), `{"other":true}`)
+				files = []string{filepath.Join(config, "settings.json")}
+				want = settings{"allow": {"Run unit tests"}, "environment": nil, "soft_deny": {"default soft"}, "hard_deny": {"default hard"}}
+			case "invalid":
+				writeSettings(t, path("beta"), `{"autoMode":`)
+			case "override", "missing-override":
+				files = []string{filepath.Join(dir, "explicit.json")}
+				t.Setenv(prefix+"FILE", files[0])
+				if source == "override" {
+					writeSettings(t, files[0], `{"autoMode":{"allow":["explicit"]}}`)
+					want = settings{"allow": {"explicit"}, "environment": nil, "soft_deny": {"default soft"}, "hard_deny": {"default hard"}}
+				}
+			}
+			var out bytes.Buffer
+			hook("permission-denied", strings.NewReader(`{"permission_mode":"auto","session_id":"test","reason":"[Git Destructive] denied","tool_name":"Bash","tool_input":{"command":"go test"}}`), &out)
+			prompt, err := os.ReadFile(filepath.Join(dir, "prompt"))
+			if source == "invalid" || source == "missing-override" {
+				if !os.IsNotExist(err) || out.Len() != 0 {
+					t.Fatal("unexpected classification")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct{ Settings settings }
+			if err := json.Unmarshal(prompt, &got); err != nil || !reflect.DeepEqual(got.Settings, want) {
+				t.Errorf("settings %v, want %v, err %v", got.Settings, want, err)
+			}
+			log, err := os.ReadFile(filepath.Join(dir, "consumer-auto-mode", "decisions.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record struct {
+				Files []string `json:"rule_files"`
+			}
+			if err := json.Unmarshal(log, &record); err != nil || !slices.Equal(record.Files, files) {
+				t.Errorf("rule_files %v, want %v, err %v", record.Files, files, err)
+			}
+		})
+	}
+}
+
 func TestUserRules(t *testing.T) {
 	for _, source := range []string{"home", "config-dir", "file", "missing", "invalid", "no-auto-mode", "project"} {
 		t.Run(source, func(t *testing.T) {
