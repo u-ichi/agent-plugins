@@ -51,7 +51,7 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 |---|---|
 | `APPLY_AUTO_MODE_SETTINGS_ALWAYS` | `1` でクラウド以外でも auto mode の判定を有効にする |
 | `APPLY_AUTO_MODE_SETTINGS_FILE` | ユーザー設定ファイルのパスを指定する |
-| `APPLY_AUTO_MODE_SETTINGS_MODEL` | 判定モデル。デフォルトは `haiku` |
+| `APPLY_AUTO_MODE_SETTINGS_MODEL` | 判定モデル。デフォルトは `sonnet` |
 | `APPLY_AUTO_MODE_SETTINGS_TRANSCRIPT_CHARS` | 判定に渡す会話全体の上限。デフォルトは150,000文字 |
 | `APPLY_AUTO_MODE_SETTINGS_TIMEOUT` | 判定の制限時間を秒単位で指定する。デフォルトは60秒。hook 全体の上限は90秒 |
 | `APPLY_AUTO_MODE_SETTINGS_CLAUDE` | Claude Code の実行ファイル。デフォルトは `claude` |
