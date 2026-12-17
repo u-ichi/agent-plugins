@@ -74,7 +74,7 @@ func hook(event string, in io.Reader, out io.Writer) {
 		if err != nil || a == nil {
 			return
 		}
-		record(dir, "PreToolUse", start, req, verdict{Decision: "allow", Rule: a.Rule, Reason: "matched approval"}, 0, nil)
+		record(dir, "PreToolUse", start, req, verdict{Decision: "allow", Rule: a.Rule, Reason: "matched approval"}, 0, nil, nil)
 		json.NewEncoder(out).Encode(map[string]any{"hookSpecificOutput": map[string]string{
 			"hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": "consumer-auto-mode: " + a.Rule,
 		}})
@@ -94,7 +94,7 @@ func permissionDenied(dir, path string, start time.Time, req request, out io.Wri
 	if hash == "" {
 		return
 	}
-	rules := readAutoMode()
+	rules, files := readAutoMode()
 	if len(rules) == 0 {
 		return
 	}
@@ -105,7 +105,7 @@ func permissionDenied(dir, path string, start time.Time, req request, out io.Wri
 	if err != nil {
 		v = verdict{Decision: "defer"}
 	}
-	record(dir, "PermissionDenied", start, req, v, chars, err)
+	record(dir, "PermissionDenied", start, req, v, chars, files, err)
 	if v.Decision == "allow" {
 		fmt.Fprintln(out, `{"hookSpecificOutput":{"hookEventName":"PermissionDenied","retry":true}}`)
 	}
@@ -275,7 +275,7 @@ func stateDir() string {
 	return filepath.Join(root, "consumer-auto-mode")
 }
 
-func record(dir, event string, start time.Time, req request, v verdict, chars int, err error) {
+func record(dir, event string, start time.Time, req request, v verdict, chars int, files []string, err error) {
 	if os.MkdirAll(dir, 0700) != nil {
 		return
 	}
@@ -292,8 +292,9 @@ func record(dir, event string, start time.Time, req request, v verdict, chars in
 		Input       string    `json:"tool_input"`
 		Duration    int64     `json:"duration_ms"`
 		PromptChars int       `json:"prompt_chars"`
+		RuleFiles   []string  `json:"rule_files,omitempty"`
 		Error       string    `json:"error"`
-	}{verdict: v, Event: event, Time: start, Tool: req.Tool, Duration: time.Since(start).Milliseconds(), PromptChars: chars}
+	}{verdict: v, Event: event, Time: start, Tool: req.Tool, Duration: time.Since(start).Milliseconds(), PromptChars: chars, RuleFiles: files}
 	input := []rune(string(req.Input))
 	entry.Input = string(input[:min(len(input), 300)])
 	if err != nil {

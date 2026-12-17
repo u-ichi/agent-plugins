@@ -157,6 +157,7 @@ Claude Projects で品質を保ちながら手戻りと確認を減らすため�
 | `settings.md` | 独自 | ルートの設定。全プロジェクト共通の設定があれば書く。 |
 | `.claude-plugin/marketplace.json` | 標準の形（Claude Code の plugin marketplace） | 設定リポジトリを marketplace として登録するための定義ファイル。自分の plugin の一覧を書く。 |
 | `plugins/<plugin>/` | 標準の形（Claude Code の plugin） | 自分の plugin を置くディレクトリ。中に `skills/`、`hooks/hooks.json`、`output-styles/`、`tools/` を置く。 |
+| `plugins/<plugin>/consumer-auto-mode/settings.json` | `consumer-auto-mode` 独自 | plugin [consumer-auto-mode](../consumer-auto-mode/README.md) が読む auto mode の許可規則。 |
 | `projects/` | 独自 | プロジェクトグループとプロジェクトのディレクトリを置くディレクトリ。 |
 | `projects/<project-group>/` | 独自 | プロジェクトグループ（任意）。その下にある複数のプロジェクトに共通する指示（`AGENTS.md`）と設定（`settings.md`）を置く。 |
 | `projects/<project-group>/AGENTS.md` | 標準の形 | プロジェクトグループの指示。`projects/<project-group>/` の下のすべてのプロジェクトのプロジェクト指示に入る。 |
@@ -167,7 +168,7 @@ Claude Projects で品質を保ちながら手戻りと確認を減らすため�
 | `projects/<project-group>/<project>/CLAUDE.md` | 標準の形（Claude Code の import の書き方） | 中身は `@AGENTS.md` の1行。Claude Code で開いたときにこのディレクトリの `AGENTS.md` を読ませる。 |
 | `projects/<project-group>/<project>/settings.md` | 独自 | このプロジェクトだけの設定。リポジトリ、モデル、定期実行などを書く。 |
 
-ひな形リポジトリ [`u-ichi/projects-core-config-template`](https://github.com/u-ichi/projects-core-config-template) には、コーディネーターとスレッドの役割分担を含むルートの `AGENTS.md` と `CLAUDE.md`、`projects/example/` の `AGENTS.md`・`CLAUDE.md`・`settings.md`、`.claude-plugin/marketplace.json`、および `coordinator-rules`・`thread-rules` などの skill・hook・output style を持つ見本の plugin `plugins/example/` が入っている。
+ひな形リポジトリ [`u-ichi/projects-core-config-template`](https://github.com/u-ichi/projects-core-config-template) には、コーディネーターとスレッドの役割分担を含むルートの `AGENTS.md` と `CLAUDE.md`、`projects/example/` の `AGENTS.md`・`CLAUDE.md`・`settings.md`、`.claude-plugin/marketplace.json`、および `coordinator-rules`・`thread-rules` などの skill・hook・output style を持つ見本の plugin `plugins/thread-conduct/` が入っている。
 
 ## 仕組み
 
