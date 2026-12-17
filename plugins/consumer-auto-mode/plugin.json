@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "consumer-auto-mode",
+  "description": "Claude の consumer プラン（Free・Pro・Max）のクラウドセッションで、ユーザー設定の autoMode を auto mode の判定に効かせる（classifier が拒否した操作をその規則で判定し直し、許可した再試行を1回だけ通す）。",
+  "author": {
+    "name": "u-ichi"
+  },
+  "homepage": "https://github.com/u-ichi/agent-plugins",
+  "repository": "https://github.com/u-ichi/agent-plugins",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "auto-mode",
+    "permissions"
+  ]
+}

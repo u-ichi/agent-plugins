@@ -1,0 +1,78 @@
+#!/bin/sh
+set -eu
+name=consumer-auto-mode
+godir=$(cd "$(dirname "$0")/../go" && pwd) || exit 0
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi
+}
+
+source_hash() {
+  (cd "$godir" && LC_ALL=C find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+    printf '%s\n' "$f"
+    cat "$f"
+  done) | sha256 | cut -c1-12
+}
+
+if [ "${1:-}" = --source-hash ]; then
+  source_hash
+  exit
+fi
+
+[ "${CONSUMER_AUTO_MODE_CHILD:-}" != 1 ] || exit 0
+case "${2:-}" in
+  permission-denied)
+    [ "${CLAUDE_CODE_REMOTE:-}" = true ] || [ "${CONSUMER_AUTO_MODE_ALWAYS:-}" = 1 ] || exit 0
+    settings="${CONSUMER_AUTO_MODE_FILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"
+    [ -f "$settings" ] && [ -r "$settings" ] || exit 0 ;;
+  pre-tool-use)
+    [ -d "${XDG_STATE_HOME:-$HOME/.local/state}/$name/approvals" ] || exit 0 ;;
+  *) exit 0 ;;
+esac
+exec 2>/dev/null
+hash=$(source_hash) || exit 0
+[ "${#hash}" = 12 ] || exit 0
+case $(uname -s) in
+  Linux) os=linux ;;
+  Darwin) os=darwin ;;
+  *) exit 0 ;;
+esac
+case $(uname -m) in
+  x86_64|amd64) arch=amd64 ;;
+  arm64|aarch64) arch=arm64 ;;
+  *) exit 0 ;;
+esac
+asset="$name-$os-$arch"
+dir="${XDG_CACHE_HOME:-$HOME/.cache}/$name/$hash"
+bin="$dir/$asset"
+
+install_binary() {
+  tmp=$(mktemp -d "$dir/.dl.XXXXXX") || return 1
+  trap 'rm -rf "$tmp"' EXIT
+  url="https://github.com/u-ichi/agent-plugins/releases/download/$name-$hash"
+  if ! (cd "$tmp" &&
+    curl -fsSL --max-time 6 "$url/$asset" -o "$asset" &&
+    curl -fsSL --max-time 6 "$url/SHA256SUMS" -o SHA256SUMS &&
+    digest=$(sha256 <"$asset") &&
+    grep -Fxq "${digest%% *}  $asset" SHA256SUMS); then
+    CGO_ENABLED=0 go -C "$godir" build -o "$tmp/$asset" "./cmd/$name" || return 1
+  fi
+  chmod 755 "$tmp/$asset" && mv -f "$tmp/$asset" "$bin"
+}
+
+if [ ! -x "$bin" ]; then
+  [ "$2" = permission-denied ] || exit 0
+  mkdir -p "$dir" || exit 0
+  # Keep the lock for an hour on failure, including interrupted installs.
+  lock="$bin.install"
+  if [ -d "$lock" ]; then
+    find "$lock" -maxdepth 0 -mmin +59 -exec rmdir {} \; || exit 0
+  fi
+  mkdir "$lock" || exit 0
+  if [ ! -x "$bin" ] && ! install_binary >/dev/null; then
+    touch "$lock" || :
+    exit 0
+  fi
+  rmdir "$lock" || :
+fi
+"$bin" "$@" || exit 0
