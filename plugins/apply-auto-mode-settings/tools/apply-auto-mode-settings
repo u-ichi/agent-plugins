@@ -22,7 +22,9 @@ fi
 [ "${APPLY_AUTO_MODE_SETTINGS_CHILD:-}" != 1 ] || exit 0
 case "${2:-}" in
   permission-denied)
-    [ "${CLAUDE_CODE_REMOTE:-}" = true ] || [ "${APPLY_AUTO_MODE_SETTINGS_ALWAYS:-}" = 1 ] || exit 0 ;;
+    [ "${CLAUDE_CODE_REMOTE:-}" = true ] || [ "${APPLY_AUTO_MODE_SETTINGS_ALWAYS:-}" = 1 ] || exit 0
+    settings="${APPLY_AUTO_MODE_SETTINGS_FILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"
+    [ -f "$settings" ] && [ -r "$settings" ] || exit 0 ;;
   pre-tool-use)
     [ -d "${XDG_STATE_HOME:-$HOME/.local/state}/$name/approvals" ] || exit 0 ;;
   *) exit 0 ;;
@@ -45,7 +47,6 @@ dir="${XDG_CACHE_HOME:-$HOME/.cache}/$name/$hash"
 bin="$dir/$asset"
 
 install_binary() {
-  mkdir -p "$dir" || return 1
   tmp=$(mktemp -d "$dir/.dl.XXXXXX") || return 1
   trap 'rm -rf "$tmp"' EXIT
   url="https://github.com/u-ichi/agent-plugins/releases/download/$name-$hash"
@@ -61,6 +62,17 @@ install_binary() {
 
 if [ ! -x "$bin" ]; then
   [ "$2" = permission-denied ] || exit 0
-  install_binary || exit 0
+  mkdir -p "$dir" || exit 0
+  # Keep the lock for an hour on failure, including interrupted installs.
+  lock="$bin.install"
+  if [ -d "$lock" ]; then
+    find "$lock" -maxdepth 0 -mmin +59 -exec rmdir {} \; || exit 0
+  fi
+  mkdir "$lock" || exit 0
+  if [ ! -x "$bin" ] && ! install_binary >/dev/null; then
+    touch "$lock" || :
+    exit 0
+  fi
+  rmdir "$lock" || :
 fi
 "$bin" "$@" || exit 0

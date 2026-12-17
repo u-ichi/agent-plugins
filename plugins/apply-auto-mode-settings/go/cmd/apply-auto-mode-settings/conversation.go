@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,7 +47,6 @@ func conversation(path, toolID string) []turn {
 	}
 	reader := bufio.NewReader(f)
 	var users []turn
-	var assistant string
 	for {
 		line, err := reader.ReadBytes('\n')
 		if err != nil && err != io.EOF {
@@ -61,27 +61,24 @@ func conversation(path, toolID string) []turn {
 		}
 		switch row.Type {
 		case "user":
-			if row.SourceTool != "" || (row.Origin.Kind != "" && row.Origin.Kind != "human") {
+			if row.SourceTool != "" || row.Origin.Kind != "human" {
 				continue
 			}
 			text, _ := row.text("")
-			if text != "" {
+			if text != "" && !systemTag.MatchString(text) {
 				users = append(users, turn{Role: "user", Text: text})
 			}
 		case "assistant":
-			text, found := row.text(toolID)
-			if text != "" {
-				assistant = text
-			}
+			_, found := row.text(toolID)
 			if found {
-				return recentTurns(users, assistant, limit)
+				return recentTurns(users, limit)
 			}
 		}
 	}
-	return recentTurns(users, assistant, limit)
+	return recentTurns(users, limit)
 }
 
-func recentTurns(users []turn, assistant string, limit int) []turn {
+func recentTurns(users []turn, limit int) []turn {
 	for i, t := range slices.Backward(users) {
 		size := utf8.RuneCountInString(t.Text)
 		if size >= limit {
@@ -91,14 +88,10 @@ func recentTurns(users []turn, assistant string, limit int) []turn {
 		}
 		limit -= size
 	}
-	if assistant != "" {
-		if n := utf8.RuneCountInString(assistant); n > 1000 {
-			assistant = string([]rune(assistant)[n-1000:])
-		}
-		users = append(users, turn{Role: "assistant", Text: assistant})
-	}
 	return users
 }
+
+var systemTag = regexp.MustCompile(`(?im)^\s*<(local-command-|command-|system-reminder\b|task-notification\b|teammate-message\b|bash-(stdout|stderr|input)\b)`)
 
 func (r transcriptRow) text(toolID string) (string, bool) {
 	var text string
@@ -115,20 +108,16 @@ func (r transcriptRow) text(toolID string) (string, bool) {
 	}
 	var parts []string
 	for _, block := range blocks {
+		if block.Type == "tool_result" {
+			return "", false
+		}
 		if block.Type == "tool_use" && toolID != "" && block.ID == toolID {
-			return text, true
+			return "", true
 		}
 		if block.Type != "text" || block.Text == "" {
 			continue
 		}
-		if r.Type == "assistant" {
-			text = block.Text
-		} else {
-			parts = append(parts, block.Text)
-		}
-	}
-	if r.Type == "assistant" {
-		return text, false
+		parts = append(parts, block.Text)
 	}
 	return strings.Join(parts, "\n"), false
 }

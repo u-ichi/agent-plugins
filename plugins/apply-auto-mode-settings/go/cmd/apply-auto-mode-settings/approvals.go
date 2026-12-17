@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"io"
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -27,15 +27,16 @@ func (r request) hash() string {
 	if decoder.Decode(&input) != nil {
 		return ""
 	}
-	var data []byte
 	if r.Tool == "Bash" {
 		command, _ := input["command"].(string)
 		if command == "" {
 			return ""
 		}
-		data = []byte(command)
-	} else {
-		data, _ = json.Marshal(input)
+		delete(input, "description")
+	}
+	data, err := json.Marshal(map[string]any{"cwd": r.Cwd, "tool_input": input})
+	if err != nil {
+		return ""
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -54,7 +55,7 @@ func lockSession(path string) (*os.File, error) {
 	return f, nil
 }
 
-func approve(path, tool, hash, rule string) error {
+func approve(path, tool, hash, rule string) (err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -63,17 +64,30 @@ func approve(path, tool, hash, rule string) error {
 		return err
 	}
 	defer lock.Close()
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	a := approval{Tool: tool, Hash: hash, Created: now, Expires: now.Add(10 * time.Minute), Rule: rule}
-	if err = json.NewEncoder(f).Encode(a); err != nil {
-		f.Close()
+	defer func() { err = errors.Join(err, f.Close()) }()
+	info, err := f.Stat()
+	if err != nil {
 		return err
 	}
-	return f.Close()
+	// Separate an interrupted append from the next record.
+	if info.Size() > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], info.Size()-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			if _, err := f.WriteString("\n"); err != nil {
+				return err
+			}
+		}
+	}
+	now := time.Now()
+	a := approval{Tool: tool, Hash: hash, Created: now, Expires: now.Add(10 * time.Minute), Rule: rule}
+	return json.NewEncoder(f).Encode(a)
 }
 
 func consume(path, tool, hash string) (*approval, error) {
@@ -82,39 +96,27 @@ func consume(path, tool, hash string) (*approval, error) {
 		return nil, err
 	}
 	defer lock.Close()
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	dec := json.NewDecoder(f)
 	var match *approval
 	var keep bytes.Buffer
-	enc := json.NewEncoder(&keep)
 	now := time.Now()
-	expired := false
-	for {
+	discarded := false
+	for line := range bytes.Lines(data) {
 		var a approval
-		err := dec.Decode(&a)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !now.Before(a.Expires) {
-			expired = true
+		if json.Unmarshal(line, &a) != nil || !now.Before(a.Expires) {
+			discarded = true
 			continue
 		}
 		if match == nil && a.Tool == tool && a.Hash == hash {
 			match = &a
 			continue
 		}
-		if err := enc.Encode(a); err != nil {
-			return nil, err
-		}
+		keep.Write(line)
 	}
-	if match == nil && !expired {
+	if match == nil && !discarded {
 		return nil, nil
 	}
 	if keep.Len() == 0 {

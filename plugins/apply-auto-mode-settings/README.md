@@ -4,7 +4,7 @@ Claude Code のクラウドセッションで `autoMode` の設定が反映さ�
 
 ## 入れ方
 
-release がない間は Go 1.24 以降が必要です。初回の `PermissionDenied` hook 実行時にランチャーが Go でバイナリをビルドし、以降はキャッシュを使います。
+release を取得できない場合は Go 1.24 以降が必要です。初回の `PermissionDenied` hook 実行時にランチャーがバイナリを取得またはビルドし、以降はキャッシュを使います。取得とビルドがともに失敗すると、同じソースと実行環境では1時間再試行しません。
 
 1. [Claude のプラグイン設定](https://claude.ai/customize/plugins) の Add > Add marketplace で `u-ichi/agent-plugins` を追加します。
 2. `apply-auto-mode-settings` を有効にします。
@@ -29,7 +29,7 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 2. `CLAUDE_CONFIG_DIR` があれば `$CLAUDE_CONFIG_DIR/settings.json`
 3. どちらもなければ `$HOME/.claude/settings.json`
 
-設定ファイルがない、読み取れない、JSON が壊れている、または `autoMode` がない場合は再判定しません。リポジトリ側で許可を追加できないように、プロジェクトの `.claude/settings*.json` は読みません。別のファイルを指定するときも、信頼できる場所に置いてください。
+設定ファイルがない、読み取れない、JSON が壊れている、または `autoMode` がない場合は再判定しません。プロジェクトの `.claude/settings*.json` は自動で探しません。環境変数で指定したファイルはプロジェクト内でも読むため、信頼できるファイルだけを指定してください。選んだファイルを読めなくても別のファイルは読みません。
 
 `user_rules` にはユーザーが書いた4つのリストの規則を `"$defaults"` 以外すべて渡します。`settings` には次の条件で既定の規則を加えます。
 
@@ -40,15 +40,17 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 
 ## 拒否から再試行まで
 
-1. classifier がツール呼び出しを拒否すると `PermissionDenied` が動きます。`permission_mode` が `auto` で `CLAUDE_CODE_REMOTE=true` のときに、拒否理由、規則、会話、ツール名と入力を、ツールを無効にした `claude -p` に渡します。
+1. classifier がツール呼び出しを拒否すると `PermissionDenied` が動きます。`permission_mode` が `auto` で `CLAUDE_CODE_REMOTE=true` のときに、拒否理由、規則、会話、元の作業ディレクトリ、ツール名と入力を判定モデルに渡します。判定用の `claude -p` は空の一時ディレクトリで `--safe-mode` を付け、ツールを無効にして起動します。
 2. 判定が `allow` ならセッション別に承認を記録し、`retry: true` でモデルに再試行できると伝えます。最初の拒否は取り消されません。再試行するかはモデルが決めます。
 3. モデルが再試行すると `PreToolUse` が同じセッションの承認を照合します。auto mode でツール名と入力が一致し、有効期限内なら承認を1件削除して `permissionDecision: "allow"` を返します。この照合では `claude` を呼びません。
 
-`Bash` では `command` だけを照合するため、`description` などのほかの項目が変わっても一致します。ほかのツールでは入力全体の JSON をキー順にそろえて照合します。どちらも SHA-256 を使います。
+照合には `cwd` とツール入力の JSON をキー順にそろえた SHA-256 を使います。`Bash` では `description` だけを除きます。作業ディレクトリ、サンドボックスの設定、バックグラウンド実行の指定、タイムアウトなどが変わると承認は使えません。
 
 判定モデルには `environment` を考慮し、`allow` の規則と会話中の明示的な依頼が拒否理由に明確に優先するときだけ承認するよう指示します。`hard_deny` に該当する場合は承認せず、`soft_deny` に該当する場合は `allow` に明確な例外を求めます。
 
-会話はユーザーが書いた発言を新しい方から合計4,000文字まで選び、時系列順に渡します。上限にかかる発言は末尾を残します。これとは別に、拒否された呼び出しの直前にある assistant のテキスト1つを末尾から最大1,000文字渡します。`tool_result`、ツール呼び出しの要約、compact の要約は含めません。履歴を読めない場合は会話を省きます。
+会話は `type` が `user` で `origin.kind` が `human` の発言だけを対象にします。`origin` がない行、`isMeta`、`isSidechain`、`isCompactSummary` が真の行、`sourceToolAssistantUUID` がある行、`tool_result` を含む行は除外します。`<local-command-stdout>` や `<system-reminder>` などのシステムタグで始まる行を含む発言も除外します。
+
+対象の発言を新しい方から合計4,000文字まで選び、時系列順に渡します。上限にかかる発言は末尾を残します。assistant の発言は渡しません。履歴を読めない場合は会話を省きます。
 
 拒否理由が `Auto mode could not evaluate this action` で始まる場合や `Classifier unavailable` を含む場合は再判定しません。判定が `defer` の場合や設定の取得、判定、承認の保存に失敗した場合は再試行を促しません。
 

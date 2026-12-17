@@ -5,14 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 )
 
 type settings map[string][]string
 
 var ruleLists = [...]string{"environment", "allow", "soft_deny", "hard_deny"}
 
-func readAutoMode(cwd string) settings {
+func readAutoMode() settings {
 	path := os.Getenv(prefix + "FILE")
 	if path == "" {
 		dir := os.Getenv("CLAUDE_CONFIG_DIR")
@@ -25,15 +24,7 @@ func readAutoMode(cwd string) settings {
 		}
 		path = filepath.Join(dir, "settings.json")
 	}
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return nil
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil || projectSettings(resolved, cwd) || (path != resolved && projectSettings(path, cwd)) {
-		return nil
-	}
-	data, err := os.ReadFile(resolved)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
@@ -63,35 +54,6 @@ func readAutoMode(cwd string) settings {
 		}
 	}
 	return rules
-}
-
-func projectSettings(path, cwd string) bool {
-	dir := filepath.Dir(path)
-	match, _ := filepath.Match("settings*.json", filepath.Base(path))
-	if !match || filepath.Base(dir) != ".claude" {
-		return false
-	}
-	root := filepath.Dir(dir)
-	home, _ := filepath.EvalSymlinks(os.Getenv("HOME"))
-	if root == home || root == os.Getenv("HOME") {
-		return false
-	}
-	for _, base := range []string{cwd, os.Getenv("CLAUDE_PROJECT_DIR"), "."} {
-		if base == "" {
-			continue
-		}
-		abs, err := filepath.Abs(base)
-		if err != nil {
-			continue
-		}
-		real, _ := filepath.EvalSymlinks(abs)
-		for _, baseDir := range []string{abs, real} {
-			if root == baseDir || strings.HasPrefix(baseDir, root+string(filepath.Separator)) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func mergeRules(defaults, rules settings) (settings, settings) {

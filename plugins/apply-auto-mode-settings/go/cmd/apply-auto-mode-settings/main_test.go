@@ -26,8 +26,11 @@ case "$1" in
     esac ;;
   -p)
     [ "$APPLY_AUTO_MODE_SETTINGS_CHILD" = 1 ]
+    pwd > "$XDG_STATE_HOME/cwd"
+    ls -A > "$XDG_STATE_HOME/contents"
     while [ "$#" -gt 0 ]; do
       case "$1" in
+        --safe-mode) echo safe > "$XDG_STATE_HOME/safe" ;;
         --system-prompt) printf %s "$2" > "$XDG_STATE_HOME/system" ;;
         --json-schema) printf %s "$2" > "$XDG_STATE_HOME/schema" ;;
       esac
@@ -90,14 +93,15 @@ func TestUserRules(t *testing.T) {
 				t.Setenv("CLAUDE_CONFIG_DIR", cfg)
 				path = filepath.Join(cfg, "settings.json")
 			}
-			if source == "file" {
+			if source == "file" || source == "project" {
 				path = filepath.Join(dir, "custom.json")
+				if source == "project" {
+					path = projectFile
+				}
 				t.Setenv(prefix+"FILE", path)
 			}
 			switch source {
 			case "missing":
-			case "project":
-				t.Setenv(prefix+"FILE", projectFile)
 			case "invalid":
 				writeSettings(t, path, `{"autoMode":`)
 			case "no-auto-mode":
@@ -108,7 +112,7 @@ func TestUserRules(t *testing.T) {
 			var out bytes.Buffer
 			hook("permission-denied", strings.NewReader(`{"permission_mode":"auto","session_id":"test","reason":"[Git Destructive] denied","tool_name":"Bash","tool_input":{"command":"go test"}}`), &out)
 			prompt, err := os.ReadFile(filepath.Join(dir, "prompt"))
-			if source != "home" && source != "config-dir" && source != "file" {
+			if source == "missing" || source == "invalid" || source == "no-auto-mode" {
 				if !os.IsNotExist(err) || out.Len() != 0 {
 					t.Fatal("unexpected classification")
 				}
@@ -189,15 +193,18 @@ func TestTranscriptPrompt(t *testing.T) {
 	dir := setupClaude(t)
 	t.Setenv("CASE", "defer")
 	path := filepath.Join(dir, "conversation.jsonl")
-	transcript := `{"type":"user","message":{"content":"最初"}}
-{"type":"user","message":{"content":[{"type":"tool_result","content":"` + strings.Repeat("x", 4<<20) + `"}]}}
+	transcript := `{"type":"user","origin":{"kind":"human"},"message":{"content":"最初"}}
+{"type":"user","origin":{"kind":"human"},"message":{"content":[{"type":"text","text":"付随文"},{"type":"tool_result","content":"` + strings.Repeat("x", 4<<20) + `"}]}}
+{"type":"user","message":{"content":"発信元なし"}}
+{"type":"user","origin":{"kind":"human"},"message":{"content":" <local-command-stdout>結果</local-command-stdout>"}}
+{"type":"user","origin":{"kind":"human"},"message":{"content":[{"type":"text","text":"<system-reminder>通知</system-reminder>"}]}}
 {"type":"assistant","message":{"content":"以前"}}
-{"type":"user","isCompactSummary":true,"message":{"content":"要約"}}
-{"type":"user","isMeta":true,"message":{"content":"内部通知"}}
-{"type":"user","message":{"content":[{"type":"text","text":"次の依頼"}]}}
+{"type":"user","origin":{"kind":"human"},"isCompactSummary":true,"message":{"content":"要約"}}
+{"type":"user","origin":{"kind":"human"},"isMeta":true,"message":{"content":"内部通知"}}
+{"type":"user","origin":{"kind":"human"},"message":{"content":[{"type":"text","text":"次の依頼"}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"go test"}}]}}
 {"type":"assistant","message":{"content":[{"type":"text","text":"返答"},{"type":"tool_use","id":"target"}]}}
-{"type":"assistant","message":{"content":"拒否後"}}`
+{"type":"user","origin":{"kind":"human"},"message":{"content":"拒否後"}}`
 	if err := os.WriteFile(path, []byte(transcript), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -206,9 +213,9 @@ func TestTranscriptPrompt(t *testing.T) {
 		limit string
 		want  []turn
 	}{
-		{"", []turn{{"user", "最初"}, {"user", "次の依頼"}, {"assistant", "返答"}}},
-		{"5", []turn{{"user", "初"}, {"user", "次の依頼"}, {"assistant", "返答"}}},
-		{"2", []turn{{"user", "依頼"}, {"assistant", "返答"}}},
+		{"", []turn{{"user", "最初"}, {"user", "次の依頼"}}},
+		{"5", []turn{{"user", "初"}, {"user", "次の依頼"}}},
+		{"2", []turn{{"user", "依頼"}}},
 	} {
 		t.Setenv(prefix+"TRANSCRIPT_CHARS", tc.limit)
 		hook("permission-denied", bytes.NewReader(data), &bytes.Buffer{})
@@ -230,16 +237,13 @@ func TestDefaultTranscriptLimit(t *testing.T) {
 	t.Setenv(prefix+"TRANSCRIPT_CHARS", "")
 	path := filepath.Join(t.TempDir(), "conversation.jsonl")
 	text := strings.Repeat("あ", 4000)
-	reply := strings.Repeat("い", 1000)
-	data := `{"type":"user","message":{"content":"古い発言"}}
-{"type":"user","message":{"content":"長い` + text + `"}}
-{"type":"assistant","message":{"content":"長い` + reply + `"}}
-{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}`
+	data := `{"type":"user","origin":{"kind":"human"},"message":{"content":"古い発言"}}
+{"type":"user","origin":{"kind":"human"},"message":{"content":"長い` + text + `"}}`
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := conversation(path, ""); !slices.Equal(got, []turn{{"user", text}, {"assistant", reply}}) {
-		t.Fatal("expected 4000 user characters plus 1000 assistant characters")
+	if got := conversation(path, ""); !slices.Equal(got, []turn{{"user", text}}) {
+		t.Fatal("expected 4000 user characters")
 	}
 }
 
@@ -257,7 +261,7 @@ func TestPermissionDenied(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setupClaude(t)
 			path := filepath.Join(dir, "conversation.jsonl")
-			if err := os.WriteFile(path, []byte(`{"type":"user","message":{"content":"テストを実行してください"}}
+			if err := os.WriteFile(path, []byte(`{"type":"user","origin":{"kind":"human"},"message":{"content":"テストを実行してください"}}
 {"type":"assistant","message":{"content":[{"type":"text","text":"実行します"}]}}`), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -342,13 +346,103 @@ func TestPermissionDenied(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, s := range []string{reason, "Run unit tests", "テストを実行してください", "実行します", "Bash", "go test ./..."} {
+				for _, s := range []string{reason, "Run unit tests", "テストを実行してください", "Bash", "go test ./..."} {
 					if !bytes.Contains(prompt, []byte(s)) {
 						t.Errorf("missing %q in %s", s, prompt)
 					}
 				}
 			}
 		})
+	}
+}
+
+func runRequest(t *testing.T, event string, req request) string {
+	t.Helper()
+	data, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	hook(event, bytes.NewReader(data), &out)
+	return out.String()
+}
+
+func TestClassifierIsolation(t *testing.T) {
+	dir := setupClaude(t)
+	repo := filepath.Join(dir, "repo")
+	writeSettings(t, filepath.Join(repo, "CLAUDE.md"), "Project instructions")
+	t.Chdir(repo)
+	req := request{Cwd: repo, Mode: "auto", Session: "test", Reason: "denied", Tool: "Bash", Input: json.RawMessage(`{"command":"go test"}`)}
+	if runRequest(t, "permission-denied", req) == "" {
+		t.Fatal("missing retry")
+	}
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(data))
+	}
+	if read("contents") != "" || read("cwd") == repo || read("safe") != "safe" {
+		t.Error("expected safe mode in an empty directory")
+	}
+	var prompt struct {
+		Cwd string `json:"cwd"`
+	}
+	if json.Unmarshal([]byte(read("prompt")), &prompt) != nil || prompt.Cwd != repo {
+		t.Error("missing original cwd")
+	}
+}
+
+func TestApprovalScope(t *testing.T) {
+	for _, tc := range []struct{ name, tool, cwd, input string }{
+		{"cwd", "Bash", "/other", `{"command":"./test"}`},
+		{"write", "Write", "/other", `{"file_path":"file"}`},
+		{"sandbox", "Bash", "/repo", `{"command":"./test","dangerouslyDisableSandbox":true}`},
+		{"background", "Bash", "/repo", `{"command":"./test","run_in_background":true}`},
+		{"timeout", "Bash", "/repo", `{"command":"./test","timeout":500}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupClaude(t)
+			req := request{Cwd: "/repo", Mode: "auto", Session: "test", Reason: "denied", Tool: tc.tool, Input: json.RawMessage(`{"command":"./test"}`)}
+			if tc.tool == "Write" {
+				req.Input = json.RawMessage(tc.input)
+			}
+			if runRequest(t, "permission-denied", req) == "" {
+				t.Fatal("missing retry")
+			}
+			changed := req
+			changed.Cwd = tc.cwd
+			changed.Input = json.RawMessage(tc.input)
+			if runRequest(t, "pre-tool-use", changed) != "" {
+				t.Error("changed request allowed")
+			}
+			if runRequest(t, "pre-tool-use", req) == "" {
+				t.Error("original approval lost")
+			}
+		})
+	}
+}
+
+func TestCorruptApprovals(t *testing.T) {
+	dir := setupClaude(t)
+	path := filepath.Join(dir, "apply-auto-mode-settings", "approvals", "test.jsonl")
+	writeSettings(t, path, "invalid\n{\"tool_name\":\"unfinished")
+	req := request{Cwd: "/repo", Mode: "auto", Session: "test", Reason: "denied", Tool: "Bash", Input: json.RawMessage(`{"command":"go test"}`)}
+	for range 2 {
+		if runRequest(t, "permission-denied", req) == "" {
+			t.Fatal("missing retry")
+		}
+	}
+	if runRequest(t, "pre-tool-use", req) == "" {
+		t.Fatal("valid approval after corrupt lines was ignored")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !json.Valid(data) {
+		t.Fatalf("expected one clean record: %s %v", data, err)
+	}
+	if runRequest(t, "pre-tool-use", req) == "" || runRequest(t, "pre-tool-use", req) != "" {
+		t.Fatal("wrong remaining approval count")
 	}
 }
 

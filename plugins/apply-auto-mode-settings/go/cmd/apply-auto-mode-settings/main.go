@@ -94,7 +94,7 @@ func permissionDenied(dir, path string, start time.Time, req request, out io.Wri
 	if hash == "" {
 		return
 	}
-	rules := readAutoMode(req.Cwd)
+	rules := readAutoMode()
 	if len(rules) == 0 {
 		return
 	}
@@ -127,6 +127,7 @@ func classify(req request, rules settings) (verdict, int, error) {
 		"settings":     cfg,
 		"user_rules":   user,
 		"conversation": conversation(req.Transcript, req.ToolID),
+		"cwd":          req.Cwd,
 		"tool_name":    req.Tool,
 		"tool_input":   req.Input,
 		"reason":       req.Reason,
@@ -200,12 +201,18 @@ func evaluate(claude string, prompt []byte) (verdict, int, error) {
 		}
 		timeout = time.Duration(seconds) * time.Second
 	}
+	dir, err := os.MkdirTemp("", "apply-auto-mode-settings-")
+	if err != nil {
+		return verdict{}, 0, err
+	}
+	defer os.RemoveAll(dir)
 	ctx, stop := context.WithTimeout(context.Background(), timeout)
 	defer stop()
-	cmd := exec.CommandContext(ctx, claude, "-p", "--model", model,
+	cmd := exec.CommandContext(ctx, claude, "-p", "--safe-mode", "--model", model,
 		"--tools", "", "--strict-mcp-config", "--no-session-persistence",
 		"--system-prompt", instructions, "--output-format", "json", "--json-schema", verdictSchema)
-	cmd.Env = append(os.Environ(), prefix+"CHILD=1")
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), prefix+"CHILD=1")
 	cmd.Stdin = bytes.NewReader(prompt)
 	cmd.WaitDelay = time.Second
 	data, err := cmd.Output()
