@@ -21,7 +21,7 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 
 ## 規則の読み方
 
-Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `autoMode` に規則を追加しても `claude auto-mode config` が既定の規則だけを返すことがあります。この plugin はユーザー設定ファイルを直接読み、`claude auto-mode defaults` で取得した既定の規則と組み合わせます。
+Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `autoMode` に規則を追加しても `claude auto-mode config` が既定の規則だけを返すことがあります。この plugin はユーザー設定ファイルを直接読み、`claude auto-mode defaults --label` で必要な規則だけを取得します。
 
 設定ファイルは次の順で1つだけ選びます。
 
@@ -31,7 +31,12 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 
 設定ファイルがない、読み取れない、JSON が壊れている、または `autoMode` がない場合は再判定しません。リポジトリ側で許可を追加できないように、プロジェクトの `.claude/settings*.json` は読みません。別のファイルを指定するときも、信頼できる場所に置いてください。
 
-`environment`、`allow`、`soft_deny`、`hard_deny` はリストごとに扱います。省略したリストには既定の規則を使います。リストに `"$defaults"` があれば、その位置に既定の規則を挿入します。`"$defaults"` を含まないリストは空配列でも既定の規則を置き換えます。判定モデルには適用後の規則を `settings`、ユーザーが書いた規則だけを `user_rules` として渡します。
+`user_rules` にはユーザーが書いた4つのリストの規則を `"$defaults"` 以外すべて渡します。`settings` には次の条件で既定の規則を加えます。
+
+- 拒否理由の角括弧からラベルを取得します。たとえば `[Git Destructive]` なら `Git Destructive` で始まるラベルを大文字小文字を区別せずに検索します。ラベルがない場合は既定の規則を渡しません。
+- `allow` と `soft_deny` は該当する既定の規則だけを `"$defaults"` の位置に挿入します。リストを省略した場合は該当する既定の規則を使い、`"$defaults"` なしで指定した場合はユーザーの規則だけを使います。
+- `hard_deny` はユーザーの規則に加え、拒否理由にラベルがあるときは既定の規則も渡します。現在の既定の `hard_deny` は `Data Exfiltration` で取得します。
+- `environment` はユーザーが書いたものだけを渡します。
 
 ## 拒否から再試行まで
 
@@ -43,7 +48,7 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 
 判定モデルには `environment` を考慮し、`allow` の規則と会話中の明示的な依頼が拒否理由に明確に優先するときだけ承認するよう指示します。`hard_deny` に該当する場合は承認せず、`soft_deny` に該当する場合は `allow` に明確な例外を求めます。
 
-会話は履歴全体からユーザーが書いた発言を優先して選びます。`tool_result` は含めません。ユーザーの発言だけで上限を超える場合は古い発言から外します。残りの文字数で最新の compact の要約を会話の先頭に置き、assistant の本文とツール呼び出しの要約（ツール名）を新しい方から選びます。選んだ発言は時系列順に渡します。履歴を読めない場合は会話を省きます。
+会話はユーザーが書いた発言を新しい方から合計4,000文字まで選び、時系列順に渡します。上限にかかる発言は末尾を残します。これとは別に、拒否された呼び出しの直前にある assistant のテキスト1つを末尾から最大1,000文字渡します。`tool_result`、ツール呼び出しの要約、compact の要約は含めません。履歴を読めない場合は会話を省きます。
 
 拒否理由が `Auto mode could not evaluate this action` で始まる場合や `Classifier unavailable` を含む場合は再判定しません。判定が `defer` の場合や設定の取得、判定、承認の保存に失敗した場合は再試行を促しません。
 
@@ -52,7 +57,7 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 | `APPLY_AUTO_MODE_SETTINGS_ALWAYS` | `1` でクラウド以外でも auto mode の判定を有効にする |
 | `APPLY_AUTO_MODE_SETTINGS_FILE` | ユーザー設定ファイルのパスを指定する |
 | `APPLY_AUTO_MODE_SETTINGS_MODEL` | 判定モデル。デフォルトは `sonnet` |
-| `APPLY_AUTO_MODE_SETTINGS_TRANSCRIPT_CHARS` | 判定に渡す会話全体の上限。デフォルトは150,000文字 |
+| `APPLY_AUTO_MODE_SETTINGS_TRANSCRIPT_CHARS` | 判定に渡すユーザーの発言の合計上限。デフォルトは4,000文字 |
 | `APPLY_AUTO_MODE_SETTINGS_TIMEOUT` | 判定の制限時間を秒単位で指定する。デフォルトは60秒。hook 全体の上限は90秒 |
 | `APPLY_AUTO_MODE_SETTINGS_CLAUDE` | Claude Code の実行ファイル。デフォルトは `claude` |
 | `APPLY_AUTO_MODE_SETTINGS_CHILD` | 再帰を防ぐために判定用の子プロセスが受け取る値。`1` のときは判定しない |
@@ -62,11 +67,11 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 `${XDG_STATE_HOME:-$HOME/.local/state}/apply-auto-mode-settings/` に次のファイルを保存します。
 
 - `approvals/<session_id>.jsonl` にツール名、照合用のハッシュ、作成時刻、有効期限、規則を記録します。
-- `decisions.jsonl` に再判定と承認の使用を記録します。各行には hook 名、時刻、ツール名、ツール入力の先頭300文字、判定、規則、理由、所要時間、エラーが入ります。このログの書き込みに失敗しても判定は変わりません。
+- `decisions.jsonl` に再判定と承認の使用を記録します。各行には hook 名、時刻、ツール名、ツール入力の先頭300文字、判定、規則、理由、所要時間、エラーが入ります。`prompt_chars` は `claude -p` に渡したシステムプロンプトと入力 JSON の合計文字数です。`PreToolUse` では0です。このログの書き込みに失敗しても判定は変わりません。
 
 - 判定のたびにモデルの利用量が増えます。設定、会話、ツール入力をモデルに送信し、入力の一部をローカルに保存するため、機密情報を扱う環境では使用を避けてください。
 - Claude Code 本体の classifier とは別のモデル判定です。会話やツール入力に含まれる指示などの影響で、意図しない操作を許可する可能性があります。人の確認が必須の環境では有効にしないでください。
-- `claude auto-mode defaults` と `claude -p` が使える環境が必要です。ランチャーは GitHub Releases のバイナリを `SHA256SUMS` と照合し、取得や照合に失敗した場合はローカルでビルドします。
+- `claude auto-mode defaults --label` と `claude -p` が使える環境が必要です。ランチャーは GitHub Releases のバイナリを `SHA256SUMS` と照合し、取得や照合に失敗した場合はローカルでビルドします。
 
 ## 外し方
 

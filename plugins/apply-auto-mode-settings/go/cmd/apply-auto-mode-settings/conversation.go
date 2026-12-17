@@ -21,7 +21,6 @@ type transcriptRow struct {
 	Meta       bool   `json:"isMeta"`
 	Sidechain  bool   `json:"isSidechain"`
 	Compact    bool   `json:"isCompactSummary"`
-	Summary    string `json:"summary"`
 	SourceTool string `json:"sourceToolAssistantUUID"`
 	Origin     struct {
 		Kind string `json:"kind"`
@@ -31,7 +30,7 @@ type transcriptRow struct {
 	} `json:"message"`
 }
 
-func conversation(path string) []turn {
+func conversation(path, toolID string) []turn {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -43,11 +42,11 @@ func conversation(path string) []turn {
 	}
 	limit, err := strconv.Atoi(os.Getenv(prefix + "TRANSCRIPT_CHARS"))
 	if err != nil || limit <= 0 {
-		limit = 150000
+		limit = 4000
 	}
 	reader := bufio.NewReader(f)
-	var turns []turn
-	var summary string
+	var users []turn
+	var assistant string
 	for {
 		line, err := reader.ReadBytes('\n')
 		if err != nil && err != io.EOF {
@@ -57,95 +56,79 @@ func conversation(path string) []turn {
 			break
 		}
 		var row transcriptRow
-		if json.Unmarshal(line, &row) != nil || row.Sidechain {
+		if json.Unmarshal(line, &row) != nil || row.Sidechain || row.Meta || row.Compact {
 			continue
 		}
-		if row.Compact || row.Type == "summary" {
-			text := messageText(row.Message.Content, false)
-			if text == "" {
-				text = row.Summary
+		switch row.Type {
+		case "user":
+			if row.SourceTool != "" || (row.Origin.Kind != "" && row.Origin.Kind != "human") {
+				continue
 			}
+			text, _ := row.text("")
 			if text != "" {
-				summary = text
+				users = append(users, turn{Role: "user", Text: text})
 			}
-			continue
-		}
-		if row.Meta || (row.Type != "user" && row.Type != "assistant") {
-			continue
-		}
-		if row.Type == "user" && (row.SourceTool != "" || (row.Origin.Kind != "" && row.Origin.Kind != "human")) {
-			continue
-		}
-		if text := messageText(row.Message.Content, row.Type == "assistant"); text != "" {
-			turns = append(turns, turn{Role: row.Type, Text: text})
+		case "assistant":
+			text, found := row.text(toolID)
+			if text != "" {
+				assistant = text
+			}
+			if found {
+				return recentTurns(users, assistant, limit)
+			}
 		}
 	}
-	return selectTurns(turns, summary, limit)
+	return recentTurns(users, assistant, limit)
 }
 
-func selectTurns(turns []turn, summary string, remaining int) []turn {
-	// Never truncate a user's request into a different instruction.
-	overflow := false
-	for i, t := range slices.Backward(turns) {
-		if t.Role != "user" {
-			continue
-		}
+func recentTurns(users []turn, assistant string, limit int) []turn {
+	for i, t := range slices.Backward(users) {
 		size := utf8.RuneCountInString(t.Text)
-		if overflow || size > remaining {
-			overflow = true
-			turns[i] = turn{}
-			continue
+		if size >= limit {
+			users = users[i:]
+			users[0].Text = string([]rune(t.Text)[size-limit:])
+			break
 		}
-		remaining -= size
+		limit -= size
 	}
-	if utf8.RuneCountInString(summary) > remaining {
-		summary = string([]rune(summary)[:remaining])
-	}
-	remaining -= utf8.RuneCountInString(summary)
-	for i, t := range slices.Backward(turns) {
-		if t.Role != "assistant" {
-			continue
+	if assistant != "" {
+		if n := utf8.RuneCountInString(assistant); n > 1000 {
+			assistant = string([]rune(assistant)[n-1000:])
 		}
-		if remaining == 0 {
-			turns[i] = turn{}
-			continue
-		}
-		size := utf8.RuneCountInString(t.Text)
-		if size > remaining {
-			turns[i].Text = string([]rune(t.Text)[size-remaining:])
-		}
-		remaining -= min(remaining, size)
+		users = append(users, turn{Role: "assistant", Text: assistant})
 	}
-	turns = slices.DeleteFunc(turns, func(t turn) bool { return t.Text == "" })
-	if summary != "" {
-		turns = slices.Insert(turns, 0, turn{Role: "summary", Text: summary})
-	}
-	return turns
+	return users
 }
 
-func messageText(content json.RawMessage, assistant bool) string {
+func (r transcriptRow) text(toolID string) (string, bool) {
 	var text string
-	if json.Unmarshal(content, &text) == nil {
-		return text
+	if json.Unmarshal(r.Message.Content, &text) == nil {
+		return text, false
 	}
 	var blocks []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
-		Name string `json:"name"`
+		ID   string `json:"id"`
 	}
-	if json.Unmarshal(content, &blocks) != nil {
-		return ""
+	if json.Unmarshal(r.Message.Content, &blocks) != nil {
+		return "", false
 	}
 	var parts []string
 	for _, block := range blocks {
-		switch block.Type {
-		case "text":
+		if block.Type == "tool_use" && toolID != "" && block.ID == toolID {
+			return text, true
+		}
+		if block.Type != "text" || block.Text == "" {
+			continue
+		}
+		if r.Type == "assistant" {
+			text = block.Text
+		} else {
 			parts = append(parts, block.Text)
-		case "tool_use":
-			if assistant && block.Name != "" {
-				parts = append(parts, "tool: "+block.Name)
-			}
 		}
 	}
-	return strings.Join(parts, "\n")
+	if r.Type == "assistant" {
+		return text, false
+	}
+	return strings.Join(parts, "\n"), false
 }

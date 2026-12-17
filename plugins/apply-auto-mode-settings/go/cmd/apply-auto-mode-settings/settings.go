@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -102,6 +103,9 @@ func mergeRules(defaults, rules settings) (settings, settings) {
 			continue
 		}
 		effective[key] = []string{}
+		if key == "hard_deny" && !slices.Contains(entries, "$defaults") {
+			effective[key] = append(effective[key], defaults[key]...)
+		}
 		user[key] = []string{}
 		for _, entry := range entries {
 			if entry == "$defaults" {

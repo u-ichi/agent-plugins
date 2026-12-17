@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const fakeClaude = `#!/bin/sh
@@ -17,10 +18,16 @@ set -eu
 echo "$1" >> "$XDG_STATE_HOME/calls"
 case "$1" in
   auto-mode)
-    [ "$2" = defaults ] && [ "$CASE" != defaults-error ] || exit 1
-    echo '{"allow":["default allow"],"soft_deny":["default soft"],"hard_deny":["default hard"],"environment":["default environment"]}' ;;
+    [ "$2" = defaults ] && [ "$CASE" != defaults-error ] && [ "$3" = --label ] || exit 1
+    case "$4" in
+      'Git Destructive') echo '{"allow":["default allow"],"soft_deny":["default soft"],"hard_deny":[],"environment":["default environment"]}' ;;
+      'Data Exfiltration') echo '{"allow":[],"soft_deny":[],"hard_deny":["default hard"],"environment":[]}' ;;
+      *) echo '{"allow":[],"soft_deny":[],"hard_deny":[],"environment":[]}' ;;
+    esac ;;
   -p)
     [ "$APPLY_AUTO_MODE_SETTINGS_CHILD" = 1 ]
+    while [ "$1" != --system-prompt ]; do shift; done
+    printf %s "$2" > "$XDG_STATE_HOME/system"
     cat > "$XDG_STATE_HOME/prompt"
     case "$CASE" in
       timeout) exec sleep 10 ;;
@@ -93,7 +100,7 @@ func TestUserRules(t *testing.T) {
 				writeSettings(t, path, `{"autoMode":{"allow":["first","$defaults","last"],"environment":["custom"],"soft_deny":[]}}`)
 			}
 			var out bytes.Buffer
-			hook("permission-denied", strings.NewReader(`{"permission_mode":"auto","session_id":"test","reason":"denied","tool_name":"Bash","tool_input":{"command":"go test"}}`), &out)
+			hook("permission-denied", strings.NewReader(`{"permission_mode":"auto","session_id":"test","reason":"[Git Destructive] denied","tool_name":"Bash","tool_input":{"command":"go test"}}`), &out)
 			prompt, err := os.ReadFile(filepath.Join(dir, "prompt"))
 			if source != "home" && source != "config-dir" && source != "file" {
 				if !os.IsNotExist(err) || out.Len() != 0 {
@@ -123,6 +130,55 @@ func TestUserRules(t *testing.T) {
 	}
 }
 
+func TestFilteredRules(t *testing.T) {
+	for _, tc := range []struct {
+		reason     string
+		soft, hard []string
+	}{
+		{"[Git Destructive] denied", []string{"default soft"}, []string{"default hard", "custom hard"}},
+		{"[Unknown] denied", nil, []string{"default hard", "custom hard"}},
+		{"denied", nil, []string{"custom hard"}},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			dir := setupClaude(t)
+			writeSettings(t, filepath.Join(dir, ".claude", "settings.json"), `{"autoMode":{"allow":["custom"],"environment":["$defaults","local"],"hard_deny":["custom hard"]}}`)
+			data, _ := json.Marshal(request{Mode: "auto", Session: "test", Reason: tc.reason, Tool: "Bash", Input: json.RawMessage(`{"command":"テスト"}`)})
+			hook("permission-denied", bytes.NewReader(data), &bytes.Buffer{})
+			prompt, err := os.ReadFile(filepath.Join(dir, "prompt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Settings settings
+				User     settings `json:"user_rules"`
+			}
+			if err = json.Unmarshal(prompt, &got); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got.Settings["soft_deny"], tc.soft) || !slices.Equal(got.Settings["hard_deny"], tc.hard) || !slices.Equal(got.Settings["environment"], []string{"local"}) {
+				t.Errorf("settings: %v", got.Settings)
+			}
+			if !reflect.DeepEqual(got.User, settings{"allow": {"custom"}, "environment": {"local"}, "hard_deny": {"custom hard"}}) {
+				t.Errorf("user_rules: %v", got.User)
+			}
+			system, err := os.ReadFile(filepath.Join(dir, "system"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			log, err := os.ReadFile(filepath.Join(dir, "apply-auto-mode-settings", "decisions.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var entry struct {
+				Chars int `json:"prompt_chars"`
+			}
+			if json.Unmarshal(log, &entry) != nil || entry.Chars != utf8.RuneCount(prompt)+utf8.RuneCount(system) {
+				t.Errorf("prompt_chars: %s", log)
+			}
+		})
+	}
+}
+
 func TestTranscriptPrompt(t *testing.T) {
 	dir := setupClaude(t)
 	t.Setenv("CASE", "defer")
@@ -130,24 +186,23 @@ func TestTranscriptPrompt(t *testing.T) {
 	transcript := `{"type":"user","message":{"content":"最初"}}
 {"type":"user","message":{"content":[{"type":"tool_result","content":"` + strings.Repeat("x", 4<<20) + `"}]}}
 {"type":"assistant","message":{"content":"以前"}}
-{"type":"user","isCompactSummary":true,"isMeta":true,"message":{"content":"要約"}}
+{"type":"user","isCompactSummary":true,"message":{"content":"要約"}}
 {"type":"user","isMeta":true,"message":{"content":"内部通知"}}
 {"type":"user","message":{"content":[{"type":"text","text":"次の依頼"}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"go test"}}]}}
-{"type":"assistant","message":{"content":"返答"}}`
+{"type":"assistant","message":{"content":[{"type":"text","text":"返答"},{"type":"tool_use","id":"target"}]}}
+{"type":"assistant","message":{"content":"拒否後"}}`
 	if err := os.WriteFile(path, []byte(transcript), 0600); err != nil {
 		t.Fatal(err)
 	}
-	data, _ := json.Marshal(request{Session: "test", Mode: "auto", Reason: "denied", Transcript: path, Tool: "Bash", Input: json.RawMessage(`{"command":"go test"}`)})
+	data, _ := json.Marshal(request{Session: "test", Mode: "auto", Reason: "denied", Transcript: path, Tool: "Bash", ToolID: "target", Input: json.RawMessage(`{"command":"go test"}`)})
 	for _, tc := range []struct {
 		limit string
 		want  []turn
 	}{
-		{"", []turn{{"summary", "要約"}, {"user", "最初"}, {"assistant", "以前"}, {"user", "次の依頼"}, {"assistant", "tool: Bash"}, {"assistant", "返答"}}},
-		{"10", []turn{{"summary", "要約"}, {"user", "最初"}, {"user", "次の依頼"}, {"assistant", "返答"}}},
-		{"9", []turn{{"summary", "要約"}, {"user", "最初"}, {"user", "次の依頼"}, {"assistant", "答"}}},
-		{"6", []turn{{"user", "最初"}, {"user", "次の依頼"}}},
-		{"4", []turn{{"user", "次の依頼"}}},
+		{"", []turn{{"user", "最初"}, {"user", "次の依頼"}, {"assistant", "返答"}}},
+		{"5", []turn{{"user", "初"}, {"user", "次の依頼"}, {"assistant", "返答"}}},
+		{"2", []turn{{"user", "依頼"}, {"assistant", "返答"}}},
 	} {
 		t.Setenv(prefix+"TRANSCRIPT_CHARS", tc.limit)
 		hook("permission-denied", bytes.NewReader(data), &bytes.Buffer{})
@@ -168,14 +223,17 @@ func TestTranscriptPrompt(t *testing.T) {
 func TestDefaultTranscriptLimit(t *testing.T) {
 	t.Setenv(prefix+"TRANSCRIPT_CHARS", "")
 	path := filepath.Join(t.TempDir(), "conversation.jsonl")
-	text := strings.Repeat("あ", 150000)
+	text := strings.Repeat("あ", 4000)
+	reply := strings.Repeat("い", 1000)
 	data := `{"type":"user","message":{"content":"古い発言"}}
-{"type":"user","message":{"content":"` + text + `"}}`
+{"type":"user","message":{"content":"長い` + text + `"}}
+{"type":"assistant","message":{"content":"長い` + reply + `"}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}`
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := conversation(path); !slices.Equal(got, []turn{{"user", text}}) {
-		t.Fatal("expected only the latest 150000 characters")
+	if got := conversation(path, ""); !slices.Equal(got, []turn{{"user", text}, {"assistant", reply}}) {
+		t.Fatal("expected 4000 user characters plus 1000 assistant characters")
 	}
 }
 
@@ -200,7 +258,7 @@ func TestPermissionDenied(t *testing.T) {
 			t.Setenv(prefix+"TIMEOUT", "1")
 			t.Setenv(prefix+"ALWAYS", "")
 			mode := "auto"
-			reason := "original classifier concern"
+			reason := "[Git Destructive] original classifier concern"
 			switch tc.name {
 			case "unevaluated":
 				reason = "Auto mode could not evaluate this action: timeout"
