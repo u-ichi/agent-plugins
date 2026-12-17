@@ -8,6 +8,11 @@
   },
   "plugins": [
     {
+      "name": "apply-auto-mode-settings",
+      "source": "./plugins/apply-auto-mode-settings",
+      "description": "Claude Code のクラウドセッションで許可画面が出る前に、autoMode の設定と直近の会話に基づいてツールの実行を許可するか判定する。"
+    },
+    {
       "name": "figure-docs",
       "source": "./plugins/figure-docs",
       "description": "図を表示できる返信（SVG や HTML を描くツールがある返信、Mermaid を表示できる返信）と文書（HTML、Markdown、Word、PDF、Artifact）で、図を先に考えて描く skill。図の選び方、図の中の文字・フォント・大きさの基準、事業の図112種・開発の図38種の見本を備える。"

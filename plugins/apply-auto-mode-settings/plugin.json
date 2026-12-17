@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "apply-auto-mode-settings",
+  "description": "Claude Code のクラウドセッションで許可画面が出る前に、autoMode の設定と直近の会話に基づいてツールの実行を許可するか判定する。",
+  "author": {
+    "name": "u-ichi"
+  },
+  "homepage": "https://github.com/u-ichi/agent-plugins",
+  "repository": "https://github.com/u-ichi/agent-plugins",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "auto-mode",
+    "permissions"
+  ]
+}

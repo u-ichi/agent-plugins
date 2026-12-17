@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/tools/apply-auto-mode-settings\" hook permission-request",
+            "timeout": 90
+          }
+        ]
+      }
+    ]
+  }
+}
