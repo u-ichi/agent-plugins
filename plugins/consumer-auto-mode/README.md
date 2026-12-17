@@ -26,17 +26,19 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 設定ディレクトリは `CLAUDE_CONFIG_DIR` で指定します。指定がなければ `~/.claude` です。
 
 1. `CONSUMER_AUTO_MODE_FILE` があれば指定したファイルだけを読みます。
-2. 指定がなければ、設定リポジトリの `plugins/<自分の plugin>/consumer-auto-mode/settings.json` が同期されたファイルを読みます。設定ディレクトリの `plugins/synced/<account>/` で有効な plugin の現行世代を探します。`manifest.json` があればその `plugins` に従い、`generation` が省略または1なら `<name>/`、2以上なら `<name>~g<N>/` を使います。
-3. どの plugin にも `autoMode` がなければ設定ディレクトリの `settings.json` を読みます。
+2. 指定がなければ、設定リポジトリの `plugins/<自分の plugin>/consumer-auto-mode/settings.json` の同期先を読みます。設定ディレクトリの `plugins/synced/<account>/` で有効な plugin の現行世代を探します。`manifest.json` があればその `plugins` に従い、`generation` が省略、`null`、1のいずれかなら `<name>/`、2以上なら `<name>~g<N>/` を使います。
+3. どの plugin にも規則がなければ設定ディレクトリの `settings.json` を読みます。`"autoMode": {}` は規則なしとして扱います。
 
-複数の plugin に `autoMode` があれば `environment`、`allow`、`soft_deny`、`hard_deny` をそれぞれ plugin 名の辞書順で連結します。各リストの `"$defaults"` は最初の1つだけを残します。
+`manifest.json` がない場合は `consumer-auto-mode/settings.json` がある世代だけを探します。同じ plugin の複数の世代にこのファイルがある場合は再判定しません。`manifest.json` の形式が不正な場合や `"autoMode": null` の場合も再判定しません。
+
+有効なすべての plugin から `environment`、`allow`、`soft_deny`、`hard_deny` をそれぞれ plugin 名の辞書順で連結します。各リストの `"$defaults"` は最初の1つだけを残します。plugin の規則は既定の規則に追加するため、連結後の `allow`、`soft_deny`、`hard_deny` に `"$defaults"` がなければ各リストの先頭に補います。ほかの人が作った plugin も許可規則を追加できるので、信頼できる plugin だけを有効にしてください。
 
 規則が見つからない場合や設定ファイルを読み取れない場合、JSON が壊れている場合は再判定しません。プロジェクトの `.claude/settings*.json` は自動で探しません。環境変数で指定したファイルはプロジェクト内でも読むため、信頼できるファイルだけを指定してください。
 
 `user_rules` にはユーザーが書いた4つのリストの規則を `"$defaults"` 以外すべて渡します。`settings` には次の条件で既定の規則を加えます。
 
 - 拒否理由の角括弧からラベルを取得します。たとえば `[Git Destructive]` なら `Git Destructive` で始まるラベルを大文字小文字を区別せずに検索します。ラベルがない場合は既定の規則を渡しません。
-- `allow` と `soft_deny` は該当する既定の規則だけを `"$defaults"` の位置に挿入します。リストを省略した場合は該当する既定の規則を使い、`"$defaults"` なしで指定した場合はユーザーの規則だけを使います。
+- `allow` と `soft_deny` は該当する既定の規則だけを `"$defaults"` の位置に挿入します。ユーザー設定の `settings.json` と `CONSUMER_AUTO_MODE_FILE` で指定したファイルでは、リストを省略すると該当する既定の規則を使い、`"$defaults"` なしでリストを指定するとユーザーの規則だけを使います。
 - `hard_deny` はユーザーの規則に加え、拒否理由にラベルがあるときは既定の規則も渡します。現在の既定の `hard_deny` は `Data Exfiltration` で取得します。
 - `environment` はユーザーが書いたものだけを渡します。
 

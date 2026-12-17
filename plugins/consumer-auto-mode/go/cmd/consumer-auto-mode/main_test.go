@@ -79,7 +79,7 @@ func writeSettings(t *testing.T, path, body string) {
 }
 
 func TestSyncedRules(t *testing.T) {
-	for _, source := range []string{"manifest", "no-manifest", "no-auto-mode", "invalid", "override", "missing-override"} {
+	for _, source := range []string{"manifest", "no-manifest", "no-defaults", "no-auto-mode", "empty", "symlinks", "invalid", "override", "missing-override"} {
 		t.Run(source, func(t *testing.T) {
 			dir := setupClaude(t)
 			config := filepath.Join(dir, ".claude")
@@ -92,19 +92,43 @@ func TestSyncedRules(t *testing.T) {
 				return filepath.Join(account, plugin, "consumer-auto-mode/settings.json")
 			}
 			writeSettings(t, path("alpha~g2"), `{"autoMode":{"allow":["alpha","$defaults"],"environment":["a"],"soft_deny":[],"hard_deny":["$defaults","a"]}}`)
-			want := settings{"allow": {"alpha", "default allow"}, "environment": {"a"}, "soft_deny": {}, "hard_deny": {"default hard", "a"}}
+			want := settings{"allow": {"alpha", "default allow"}, "environment": {"a"}, "soft_deny": {"default soft"}, "hard_deny": {"default hard", "a"}}
 			files := []string{path("alpha~g2")}
 			switch source {
 			case "manifest":
-				writeSettings(t, filepath.Join(account, "manifest.json"), `{"plugins":[{"name":"beta"},{"name":"alpha","generation":2},{"name":"off","enabled":false}]}`)
+				writeSettings(t, filepath.Join(account, "manifest.json"), `{"plugins":[{"name":"beta","generation":null},{"name":"alpha","generation":2},{"name":"off","enabled":false}]}`)
 				for _, name := range []string{"alpha", "alpha~g3", "beta~g2", "off", "removed"} {
 					writeSettings(t, path(name), `{"autoMode":{"allow":["unexpected"]}}`)
 				}
 				writeSettings(t, path("beta"), `{"autoMode":{"allow":["$defaults","beta"],"environment":["b"],"soft_deny":["b"],"hard_deny":["b","$defaults"]}}`)
-				want = settings{"allow": {"alpha", "default allow", "beta"}, "environment": {"a", "b"}, "soft_deny": {"b"}, "hard_deny": {"default hard", "a", "b"}}
+				want = settings{"allow": {"alpha", "default allow", "beta"}, "environment": {"a", "b"}, "soft_deny": {"default soft", "b"}, "hard_deny": {"default hard", "a", "b"}}
 				files = append(files, path("beta"))
-			case "no-auto-mode":
-				writeSettings(t, path("alpha~g2"), `{"other":true}`)
+			case "no-defaults":
+				writeSettings(t, path("alpha~g2"), `{"autoMode":{"allow":["alpha"],"soft_deny":[],"hard_deny":["a"]}}`)
+				writeSettings(t, path("beta"), `{"autoMode":{}}`)
+				want = settings{"allow": {"default allow", "alpha"}, "environment": nil, "soft_deny": {"default soft"}, "hard_deny": {"default hard", "a"}}
+			case "no-manifest":
+				for _, folder := range []string{"other", "other~g2", "alpha"} {
+					if err := os.Mkdir(filepath.Join(account, folder), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "symlinks":
+				for _, folder := range []string{filepath.Join(account, "alpha~g2"), account} {
+					target := filepath.Join(dir, filepath.Base(folder))
+					if err := os.Rename(folder, target); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(target, folder); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "no-auto-mode", "empty":
+				body := `{"other":true}`
+				if source == "empty" {
+					body = `{"autoMode":{}}`
+				}
+				writeSettings(t, path("alpha~g2"), body)
 				files = []string{filepath.Join(config, "settings.json")}
 				want = settings{"allow": {"Run unit tests"}, "environment": nil, "soft_deny": {"default soft"}, "hard_deny": {"default hard"}}
 			case "invalid":
@@ -129,6 +153,9 @@ func TestSyncedRules(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !strings.Contains(out.String(), `"retry":true`) {
+				t.Fatalf("expected retry, got %q", out.String())
+			}
 			var got struct{ Settings settings }
 			if err := json.Unmarshal(prompt, &got); err != nil || !reflect.DeepEqual(got.Settings, want) {
 				t.Errorf("settings %v, want %v, err %v", got.Settings, want, err)
@@ -142,6 +169,40 @@ func TestSyncedRules(t *testing.T) {
 			}
 			if err := json.Unmarshal(log, &record); err != nil || !slices.Equal(record.Files, files) {
 				t.Errorf("rule_files %v, want %v, err %v", record.Files, files, err)
+			}
+		})
+	}
+}
+
+func TestInvalidSyncedRules(t *testing.T) {
+	for name, manifest := range map[string]string{
+		"null":            `null`,
+		"missing-plugins": `{}`,
+		"null-plugins":    `{"plugins":null}`,
+		"null-enabled":    `{"plugins":[{"name":"alpha","enabled":null}]}`,
+		"invalid-name":    `{"plugins":[{"name":"../other"}]}`,
+		"string":          `{"plugins":[{"name":"alpha","generation":"2"}]}`,
+		"float":           `{"plugins":[{"name":"alpha","generation":2.0}]}`,
+		"zero":            `{"plugins":[{"name":"alpha","generation":0}]}`,
+		"null-auto-mode":  "",
+		"ambiguous":       "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := setupClaude(t)
+			account := filepath.Join(dir, ".claude/plugins/synced/account")
+			writeSettings(t, filepath.Join(account, "alpha/consumer-auto-mode/settings.json"), `{"autoMode":{"allow":["alpha"]}}`)
+			switch name {
+			case "null-auto-mode":
+				writeSettings(t, filepath.Join(account, "beta/consumer-auto-mode/settings.json"), `{"autoMode":null}`)
+			case "ambiguous":
+				writeSettings(t, filepath.Join(account, "alpha~g2/consumer-auto-mode/settings.json"), `{"autoMode":{"allow":["other"]}}`)
+			default:
+				writeSettings(t, filepath.Join(account, "manifest.json"), manifest)
+			}
+			var out bytes.Buffer
+			hook("permission-denied", strings.NewReader(`{"permission_mode":"auto","session_id":"test","reason":"denied","tool_name":"Bash","tool_input":{"command":"go test"}}`), &out)
+			if _, err := os.Stat(filepath.Join(dir, "calls")); !os.IsNotExist(err) || out.Len() != 0 {
+				t.Fatalf("unexpected classification: %q", out.String())
 			}
 		})
 	}

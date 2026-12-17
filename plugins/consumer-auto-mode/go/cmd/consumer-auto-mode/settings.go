@@ -40,13 +40,18 @@ func readAutoMode() (settings, []string) {
 		if err != nil {
 			return nil, nil
 		}
-		if rules == nil {
+		if len(rules) == 0 {
 			continue
 		}
 		paths = append(paths, path)
 		combined.appendRules(rules)
 	}
 	if len(paths) > 0 {
+		for _, key := range []string{"allow", "soft_deny", "hard_deny"} {
+			if !slices.Contains(combined[key], "$defaults") {
+				combined[key] = append([]string{"$defaults"}, combined[key]...)
+			}
+		}
 		return combined, paths
 	}
 	path := filepath.Join(dir, "settings.json")
@@ -70,6 +75,17 @@ type syncedPlugin struct {
 	name, dir string
 }
 
+func isDirectory(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.IsDir(), nil
+}
+
 func syncedPlugins(root string) ([]syncedPlugin, error) {
 	accounts, err := os.ReadDir(root)
 	if err != nil && !os.IsNotExist(err) {
@@ -77,10 +93,14 @@ func syncedPlugins(root string) ([]syncedPlugin, error) {
 	}
 	var plugins []syncedPlugin
 	for _, account := range accounts {
-		if !account.IsDir() {
+		dir := filepath.Join(root, account.Name())
+		ok, err := isDirectory(dir)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			continue
 		}
-		dir := filepath.Join(root, account.Name())
 		generations, err := currentGenerations(dir)
 		if err != nil {
 			return nil, err
@@ -109,30 +129,36 @@ func currentGenerations(dir string) (map[string]int, error) {
 	var manifest struct {
 		Plugins []struct {
 			Name       string          `json:"name"`
-			Generation json.RawMessage `json:"generation"`
-			Enabled    *bool           `json:"enabled"`
+			Generation *int            `json:"generation"`
+			Enabled    json.RawMessage `json:"enabled"`
 		} `json:"plugins"`
 	}
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return nil, err
 	}
+	if manifest.Plugins == nil {
+		return nil, errors.New("missing plugins array")
+	}
 	for _, plugin := range manifest.Plugins {
 		name := plugin.Name
 		if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
-			continue
-		}
-		delete(current, name)
-		if plugin.Enabled != nil && !*plugin.Enabled {
-			continue
+			return nil, errors.New("invalid plugin name")
 		}
 		generation := 1
 		if plugin.Generation != nil {
-			generation, err = strconv.Atoi(string(plugin.Generation))
-			if err != nil || generation < 1 {
-				continue
+			generation = *plugin.Generation
+			if generation < 1 {
+				return nil, errors.New("invalid plugin generation")
 			}
 		}
-		current[name] = generation
+		switch string(plugin.Enabled) {
+		case "", "true":
+			current[name] = generation
+		case "false":
+			delete(current, name)
+		default:
+			return nil, errors.New("invalid plugin enabled flag")
+		}
 	}
 	return current, nil
 }
@@ -144,8 +170,18 @@ func directoryGenerations(dir string) (map[string]int, error) {
 	}
 	current := map[string]int{}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		folder := filepath.Join(dir, entry.Name())
+		ok, err := isDirectory(folder)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			continue
+		}
+		if _, err := os.Stat(filepath.Join(folder, "consumer-auto-mode", "settings.json")); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return nil, err
 		}
 		name, suffix, numbered := strings.Cut(entry.Name(), "~g")
 		generation := 1
@@ -171,11 +207,14 @@ func readRules(path string) (settings, error) {
 	if err != nil {
 		return nil, err
 	}
-	var file struct {
+	file := struct {
 		AutoMode map[string]json.RawMessage `json:"autoMode"`
-	}
-	if err := json.Unmarshal(data, &file); err != nil || file.AutoMode == nil {
+	}{AutoMode: make(map[string]json.RawMessage)}
+	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, err
+	}
+	if file.AutoMode == nil {
+		return nil, errors.New("null autoMode")
 	}
 	rules := settings{}
 	for _, key := range ruleLists {

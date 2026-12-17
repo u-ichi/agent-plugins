@@ -25,12 +25,10 @@ has_settings() {
     return
   fi
   config=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-  for settings in "$config/settings.json" "$config"/plugins/synced/*/*/"$name/settings.json"; do
-    [ -f "$settings" ] && [ -r "$settings" ] && return 0
-  done
-  return 1
+  [ -d "$config/plugins/synced" ] || { [ -f "$config/settings.json" ] && [ -r "$config/settings.json" ]; }
 }
 
+[ -n "${HOME:-}" ] || exit 0
 [ "${CONSUMER_AUTO_MODE_CHILD:-}" != 1 ] || exit 0
 case "${2:-}" in
   permission-denied)
