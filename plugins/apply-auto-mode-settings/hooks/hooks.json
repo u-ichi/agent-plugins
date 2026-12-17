@@ -1,13 +1,24 @@
 {
   "hooks": {
-    "PermissionRequest": [
+    "PermissionDenied": [
       {
         "matcher": "*",
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/tools/apply-auto-mode-settings\" hook permission-request",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/tools/apply-auto-mode-settings\" hook permission-denied",
             "timeout": 90
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/tools/apply-auto-mode-settings\" hook pre-tool-use"
           }
         ]
       }

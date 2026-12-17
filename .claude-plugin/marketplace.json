@@ -10,7 +10,7 @@
     {
       "name": "apply-auto-mode-settings",
       "source": "./plugins/apply-auto-mode-settings",
-      "description": "Claude Code のクラウドセッションで許可画面が出る前に、autoMode の設定と直近の会話に基づいてツールの実行を許可するか判定する。"
+      "description": "Claude Code の auto mode が拒否した操作を設定と会話に基づいて再判定し、承認した操作の再試行を1回だけ許可する。"
     },
     {
       "name": "figure-docs",

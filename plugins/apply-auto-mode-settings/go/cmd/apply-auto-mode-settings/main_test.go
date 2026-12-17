@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const fakeClaude = `#!/bin/sh
@@ -30,12 +32,77 @@ case "$1" in
 esac
 `
 
-func TestPermissionRequest(t *testing.T) {
+func TestTranscriptPrompt(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "claude")
+	if err := os.WriteFile(fake, []byte(fakeClaude), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CASE", "defer")
+	t.Setenv("XDG_STATE_HOME", dir)
+	t.Setenv(prefix+"CLAUDE", fake)
+	t.Setenv(prefix+"CHILD", "")
+	t.Setenv("CLAUDE_CODE_REMOTE", "true")
+	path := filepath.Join(dir, "conversation.jsonl")
+	transcript := `{"type":"user","message":{"content":"最初"}}
+{"type":"user","message":{"content":[{"type":"tool_result","content":"` + strings.Repeat("x", 4<<20) + `"}]}}
+{"type":"assistant","message":{"content":"以前"}}
+{"type":"user","isCompactSummary":true,"isMeta":true,"message":{"content":"要約"}}
+{"type":"user","isMeta":true,"message":{"content":"内部通知"}}
+{"type":"user","message":{"content":[{"type":"text","text":"次の依頼"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"go test"}}]}}
+{"type":"assistant","message":{"content":"返答"}}`
+	if err := os.WriteFile(path, []byte(transcript), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(request{Session: "test", Mode: "auto", Reason: "denied", Transcript: path, Tool: "Bash", Input: json.RawMessage(`{"command":"go test"}`)})
+	for _, tc := range []struct {
+		limit string
+		want  []turn
+	}{
+		{"", []turn{{"summary", "要約"}, {"user", "最初"}, {"assistant", "以前"}, {"user", "次の依頼"}, {"assistant", "tool: Bash"}, {"assistant", "返答"}}},
+		{"10", []turn{{"summary", "要約"}, {"user", "最初"}, {"user", "次の依頼"}, {"assistant", "返答"}}},
+		{"9", []turn{{"summary", "要約"}, {"user", "最初"}, {"user", "次の依頼"}, {"assistant", "答"}}},
+		{"6", []turn{{"user", "最初"}, {"user", "次の依頼"}}},
+		{"4", []turn{{"user", "次の依頼"}}},
+	} {
+		t.Setenv(prefix+"TRANSCRIPT_CHARS", tc.limit)
+		hook("permission-denied", bytes.NewReader(data), &bytes.Buffer{})
+		prompt, err := os.ReadFile(filepath.Join(dir, "prompt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ Conversation []turn }
+		if err = json.Unmarshal(prompt, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.Conversation, tc.want) {
+			t.Errorf("limit %q: got %v, want %v", tc.limit, got.Conversation, tc.want)
+		}
+	}
+}
+
+func TestDefaultTranscriptLimit(t *testing.T) {
+	t.Setenv(prefix+"TRANSCRIPT_CHARS", "")
+	path := filepath.Join(t.TempDir(), "conversation.jsonl")
+	text := strings.Repeat("あ", 150000)
+	data := `{"type":"user","message":{"content":"古い発言"}}
+{"type":"user","message":{"content":"` + text + `"}}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := conversation(path); !slices.Equal(got, []turn{{"user", text}}) {
+		t.Fatal("expected only the latest 150000 characters")
+	}
+}
+
+func TestPermissionDenied(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		skip, allow bool
 	}{
 		{"default", true, false}, {"child", true, false}, {"local", true, false},
+		{"unevaluated", true, false}, {"unavailable", true, false},
 		{"allow", false, true}, {"always", false, true}, {"defer", false, false},
 		{"invalid", false, false}, {"failure", false, false}, {"timeout", false, false}, {"config-error", false, false},
 	} {
@@ -58,7 +125,12 @@ func TestPermissionRequest(t *testing.T) {
 			t.Setenv(prefix+"ALWAYS", "")
 			t.Setenv("CLAUDE_CODE_REMOTE", "true")
 			mode := "auto"
+			reason := "original classifier concern"
 			switch tc.name {
+			case "unevaluated":
+				reason = "Auto mode could not evaluate this action: timeout"
+			case "unavailable":
+				reason = "Error: Classifier unavailable"
 			case "default":
 				mode = "default"
 			case "child":
@@ -70,17 +142,30 @@ func TestPermissionRequest(t *testing.T) {
 				}
 			}
 			input, _ := json.Marshal(map[string]any{
+				"session_id": "s1", "reason": reason,
 				"permission_mode": mode, "transcript_path": path,
 				"tool_name": "Bash", "tool_input": map[string]string{"command": "go test ./..."},
 			})
 			var out bytes.Buffer
-			hook(bytes.NewReader(input), &out)
+			hook("permission-denied", bytes.NewReader(input), &out)
 			want := ""
 			if tc.allow {
-				want = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}` + "\n"
+				want = `{"hookSpecificOutput":{"hookEventName":"PermissionDenied","retry":true}}` + "\n"
 			}
 			if out.String() != want {
 				t.Fatalf("output %q, want %q", out.String(), want)
+			}
+			approvals, err := os.ReadFile(filepath.Join(dir, "apply-auto-mode-settings", "approvals", "s1.jsonl"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if tc.allow {
+				var a approval
+				if bytes.Count(approvals, []byte("\n")) != 1 || json.Unmarshal(approvals, &a) != nil || a.Tool != "Bash" || a.Hash == "" || a.Rule != "Run unit tests" || a.Expires.Sub(a.Created) != 10*time.Minute {
+					t.Fatalf("approval: %s", approvals)
+				}
+			} else if len(approvals) != 0 {
+				t.Fatalf("unexpected approval: %s", approvals)
 			}
 			if tc.skip {
 				if _, err := os.Stat(filepath.Join(dir, "calls")); !os.IsNotExist(err) {
@@ -101,12 +186,105 @@ func TestPermissionRequest(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, s := range []string{"Run unit tests", "テストを実行してください", "実行します", "Bash", "go test ./..."} {
+				for _, s := range []string{reason, "Run unit tests", "テストを実行してください", "実行します", "Bash", "go test ./..."} {
 					if !bytes.Contains(prompt, []byte(s)) {
 						t.Errorf("missing %q in %s", s, prompt)
 					}
 				}
 			}
 		})
+	}
+}
+
+func TestPreToolUse(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "claude")
+	if err := os.WriteFile(fake, []byte(fakeClaude), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", dir)
+	t.Setenv(prefix+"CLAUDE", fake)
+	t.Setenv(prefix+"CHILD", "")
+	t.Setenv("CLAUDE_CODE_REMOTE", "true")
+	t.Setenv("CASE", "allow")
+	call := func(event, session, tool, input string) string {
+		data, _ := json.Marshal(request{Mode: "auto", Session: session, Tool: tool, Input: json.RawMessage(input), Reason: "denied"})
+		var out bytes.Buffer
+		hook(event, bytes.NewReader(data), &out)
+		return out.String()
+	}
+	const bash = `{"command":"go test ./...","description":"first"}`
+	const retry = `{"command":"go test ./...","description":"again"}`
+	const other = `{"a":{"n":9007199254740993,"v":true},"b":1}`
+	for _, session := range []string{"s1", "expired", "parallel"} {
+		if call("permission-denied", session, "Bash", bash) == "" {
+			t.Fatal("missing retry")
+		}
+	}
+	if call("permission-denied", "s1", "Other", other) == "" {
+		t.Fatal("missing retry")
+	}
+	root := filepath.Join(dir, "apply-auto-mode-settings")
+	expired := filepath.Join(root, "approvals", "expired.jsonl")
+	data, err := os.ReadFile(expired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a approval
+	if err = json.Unmarshal(data, &a); err != nil {
+		t.Fatal(err)
+	}
+	a.Expires = time.Now().Add(-time.Minute)
+	a.Created = a.Expires.Add(-10 * time.Minute)
+	data, _ = json.Marshal(a)
+	if err = os.WriteFile(expired, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(dir, "calls")
+	if err = os.Remove(calls); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_REMOTE", "")
+	pre := func(session, tool, input string) string { return call("pre-tool-use", session, tool, input) }
+	for _, got := range []string{
+		pre("expired", "Bash", retry), pre("s2", "Bash", retry), pre("s1", "Bash", `{"command":"go test"}`),
+		pre("s1", "Different", other), pre("s1", "Other", `{"a":{"n":9007199254740992,"v":true},"b":1}`),
+	} {
+		if got != "" {
+			t.Fatalf("unexpected approval: %s", got)
+		}
+	}
+	const want = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"apply-auto-mode-settings: Run unit tests"}}` + "\n"
+	if got := pre("s1", "Bash", retry); got != want {
+		t.Fatalf("retry: %s", got)
+	}
+	if got := pre("s1", "Bash", retry); got != "" {
+		t.Fatalf("duplicate: %s", got)
+	}
+	if got := pre("s1", "Other", `{"b":1,"a":{"v":true,"n":9007199254740993}}`); got != want {
+		t.Fatalf("reordered: %s", got)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "approvals", "s1.jsonl")); len(data) > 0 || (err != nil && !os.IsNotExist(err)) {
+		t.Fatalf("remaining approvals: %s %v", data, err)
+	}
+	results := make(chan string, 8)
+	for range cap(results) {
+		go func() { results <- pre("parallel", "Bash", retry) }()
+	}
+	count := 0
+	for range cap(results) {
+		if <-results == want {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("parallel approvals: %d", count)
+	}
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatal("PreToolUse called claude")
+	}
+	log, err := os.ReadFile(filepath.Join(root, "decisions.jsonl"))
+	if err != nil || bytes.Count(log, []byte(`"PermissionDenied"`)) != 4 || bytes.Count(log, []byte(`"PreToolUse"`)) != 3 {
+		t.Fatalf("log: %s %v", log, err)
 	}
 }
