@@ -8,6 +8,16 @@ import (
 	"time"
 )
 
+func TestLauncherWithoutHome(t *testing.T) {
+	for _, event := range []string{"permission-denied", "pre-tool-use"} {
+		cmd := exec.Command("../../../tools/consumer-auto-mode", "hook", event)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "CLAUDE_CODE_REMOTE=true"}
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+			t.Errorf("%s: %q, err %v", event, out, err)
+		}
+	}
+}
+
 func TestLauncher(t *testing.T) {
 	dir := setupClaude(t)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -34,6 +44,10 @@ printf '%s\n' '#!/bin/sh' 'echo "{}"' > "$2"`,
 		}
 	}
 	t.Setenv("BUILD", "fail")
+	cfg := filepath.Join(dir, "config")
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	run("")
+	writeSettings(t, filepath.Join(cfg, "plugins/synced/.account/example~g2/consumer-auto-mode/settings.json"), `{"autoMode":{"allow":["test"]}}`)
 	t.Setenv(prefix+"FILE", filepath.Join(dir, "missing"))
 	run("")
 	if _, err := os.Stat(filepath.Join(dir, "attempts")); !os.IsNotExist(err) {
@@ -56,5 +70,7 @@ printf '%s\n' '#!/bin/sh' 'echo "{}"' > "$2"`,
 	}); err != nil {
 		t.Fatal(err)
 	}
+	run("{}\n")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	run("{}\n")
 }
