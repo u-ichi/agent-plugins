@@ -185,6 +185,8 @@ func loadDefaults(claude, reason string) (settings, error) {
 	return defaults, nil
 }
 
+const verdictSchema = `{"type":"object","properties":{"decision":{"type":"string","enum":["allow","defer"]},"rule":{"type":"string"},"reason":{"type":"string"}},"required":["decision","rule","reason"],"additionalProperties":false}`
+
 func evaluate(claude string, prompt []byte) (verdict, int, error) {
 	model := os.Getenv(prefix + "MODEL")
 	if model == "" {
@@ -202,7 +204,7 @@ func evaluate(claude string, prompt []byte) (verdict, int, error) {
 	defer stop()
 	cmd := exec.CommandContext(ctx, claude, "-p", "--model", model,
 		"--tools", "", "--strict-mcp-config", "--no-session-persistence",
-		"--system-prompt", instructions, "--output-format", "json")
+		"--system-prompt", instructions, "--output-format", "json", "--json-schema", verdictSchema)
 	cmd.Env = append(os.Environ(), prefix+"CHILD=1")
 	cmd.Stdin = bytes.NewReader(prompt)
 	cmd.WaitDelay = time.Second
@@ -217,15 +219,41 @@ func evaluate(claude string, prompt []byte) (verdict, int, error) {
 	if err != nil {
 		return verdict{}, chars, fmt.Errorf("claude -p: %w", err)
 	}
-	var response struct {
-		Result string `json:"result"`
-		Failed bool   `json:"is_error"`
-	}
-	var v verdict
-	if json.Unmarshal(data, &response) != nil || response.Failed || json.Unmarshal([]byte(response.Result), &v) != nil || (v.Decision != "allow" && v.Decision != "defer") {
+	v, ok := parseVerdict(data)
+	if !ok {
 		return verdict{}, chars, errors.New("invalid classifier result")
 	}
 	return v, chars, nil
+}
+
+func parseVerdict(data []byte) (verdict, bool) {
+	var response struct {
+		Structured json.RawMessage `json:"structured_output"`
+		Result     json.RawMessage `json:"result"`
+		Failed     bool            `json:"is_error"`
+	}
+	if json.Unmarshal(data, &response) != nil || response.Failed {
+		return verdict{}, false
+	}
+	raw := response.Structured
+	if raw == nil {
+		var text string
+		if json.Unmarshal(response.Result, &text) != nil {
+			return verdict{}, false
+		}
+		start := strings.IndexByte(text, '{')
+		if start < 0 {
+			return verdict{}, false
+		}
+		raw = []byte(text[start:])
+	}
+	var fields map[string]*string
+	if json.NewDecoder(bytes.NewReader(raw)).Decode(&fields) != nil || len(fields) != 3 ||
+		fields["decision"] == nil || fields["rule"] == nil || fields["reason"] == nil {
+		return verdict{}, false
+	}
+	v := verdict{Decision: *fields["decision"], Rule: *fields["rule"], Reason: *fields["reason"]}
+	return v, v.Decision == "allow" || v.Decision == "defer"
 }
 
 func stateDir() string {

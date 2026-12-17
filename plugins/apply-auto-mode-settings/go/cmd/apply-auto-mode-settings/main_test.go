@@ -26,13 +26,19 @@ case "$1" in
     esac ;;
   -p)
     [ "$APPLY_AUTO_MODE_SETTINGS_CHILD" = 1 ]
-    while [ "$1" != --system-prompt ]; do shift; done
-    printf %s "$2" > "$XDG_STATE_HOME/system"
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --system-prompt) printf %s "$2" > "$XDG_STATE_HOME/system" ;;
+        --json-schema) printf %s "$2" > "$XDG_STATE_HOME/schema" ;;
+      esac
+      shift
+    done
     cat > "$XDG_STATE_HOME/prompt"
     case "$CASE" in
       timeout) exec sleep 10 ;;
       failure) exit 1 ;;
       invalid) echo '{"result":"invalid"}' ;;
+      fenced|prose|structured|bad-structured) printf '%s\n' "$RESPONSE" ;;
       defer) echo '{"result":"{\"decision\":\"defer\",\"rule\":\"\",\"reason\":\"unclear\"}"}' ;;
       *) echo '{"result":"{\"decision\":\"allow\",\"rule\":\"Run unit tests\",\"reason\":\"requested\"}"}' ;;
     esac ;;
@@ -245,6 +251,7 @@ func TestPermissionDenied(t *testing.T) {
 		{"default", true, false}, {"child", true, false}, {"local", true, false},
 		{"unevaluated", true, false}, {"unavailable", true, false},
 		{"allow", false, true}, {"always", false, true}, {"defer", false, false},
+		{"fenced", false, true}, {"prose", false, true}, {"structured", false, true}, {"bad-structured", false, false},
 		{"invalid", false, false}, {"failure", false, false}, {"timeout", false, false}, {"defaults-error", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -259,7 +266,19 @@ func TestPermissionDenied(t *testing.T) {
 			t.Setenv(prefix+"ALWAYS", "")
 			mode := "auto"
 			reason := "[Git Destructive] original classifier concern"
+			const allow = `{"decision":"allow","rule":"Run unit tests","reason":"requested"}`
 			switch tc.name {
+			case "fenced":
+				body, _ := json.Marshal(map[string]string{"result": "```json\n" + allow + "\n```"})
+				t.Setenv("RESPONSE", string(body))
+			case "prose":
+				body, _ := json.Marshal(map[string]string{"result": "判定は " + allow + " です。"})
+				t.Setenv("RESPONSE", string(body))
+			case "structured":
+				t.Setenv("RESPONSE", `{"structured_output":`+allow+`,"result":"invalid"}`)
+			case "bad-structured":
+				body, _ := json.Marshal(map[string]any{"structured_output": map[string]string{"decision": "allow"}, "result": allow})
+				t.Setenv("RESPONSE", string(body))
 			case "unevaluated":
 				reason = "Auto mode could not evaluate this action: timeout"
 			case "unavailable":
@@ -315,6 +334,10 @@ func TestPermissionDenied(t *testing.T) {
 				t.Fatalf("log: %s", log)
 			}
 			if tc.allow {
+				schema, err := os.ReadFile(filepath.Join(dir, "schema"))
+				if err != nil || string(schema) != `{"type":"object","properties":{"decision":{"type":"string","enum":["allow","defer"]},"rule":{"type":"string"},"reason":{"type":"string"}},"required":["decision","rule","reason"],"additionalProperties":false}` {
+					t.Fatalf("unexpected --json-schema: %s (%v)", schema, err)
+				}
 				prompt, err := os.ReadFile(filepath.Join(dir, "prompt"))
 				if err != nil {
 					t.Fatal(err)
