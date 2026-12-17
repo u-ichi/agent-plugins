@@ -188,7 +188,7 @@ func loadDefaults(claude, reason string) (settings, error) {
 func evaluate(claude string, prompt []byte) (verdict, int, error) {
 	model := os.Getenv(prefix + "MODEL")
 	if model == "" {
-		model = "sonnet"
+		model = "haiku"
 	}
 	timeout := 60 * time.Second
 	if raw := os.Getenv(prefix + "TIMEOUT"); raw != "" {
