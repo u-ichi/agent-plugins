@@ -8,7 +8,7 @@ release がない間は Go 1.24 以降が必要です。初回の `PermissionDen
 
 1. [Claude のプラグイン設定](https://claude.ai/customize/plugins) の Add > Add marketplace で `u-ichi/agent-plugins` を追加します。
 2. `apply-auto-mode-settings` を有効にします。
-3. クラウドセッションから読める `~/.claude/settings.json` の `autoMode` に規則を書きます。既に規則があればそのまま使えます。`claude auto-mode config` で既定の規則と合わせた設定を確認してください。
+3. クラウドセッションから読めるユーザー設定ファイルの `autoMode` に規則を書きます。既に規則があればそのまま使えます。
 
 Claude Code CLI からインストールする場合は次のコマンドを使います。
 
@@ -19,9 +19,23 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 
 手元の CLI ではデフォルトで判定しません。
 
+## 規則の読み方
+
+Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `autoMode` に規則を追加しても `claude auto-mode config` が既定の規則だけを返すことがあります。この plugin はユーザー設定ファイルを直接読み、`claude auto-mode defaults` で取得した既定の規則と組み合わせます。
+
+設定ファイルは次の順で1つだけ選びます。
+
+1. `APPLY_AUTO_MODE_SETTINGS_FILE` があれば指定したファイル
+2. `CLAUDE_CONFIG_DIR` があれば `$CLAUDE_CONFIG_DIR/settings.json`
+3. どちらもなければ `$HOME/.claude/settings.json`
+
+設定ファイルがない、読み取れない、JSON が壊れている、または `autoMode` がない場合は再判定しません。リポジトリ側で許可を追加できないように、プロジェクトの `.claude/settings*.json` は読みません。別のファイルを指定するときも、信頼できる場所に置いてください。
+
+`environment`、`allow`、`soft_deny`、`hard_deny` はリストごとに扱います。省略したリストには既定の規則を使います。リストに `"$defaults"` があれば、その位置に既定の規則を挿入します。`"$defaults"` を含まないリストは空配列でも既定の規則を置き換えます。判定モデルには適用後の規則を `settings`、ユーザーが書いた規則だけを `user_rules` として渡します。
+
 ## 拒否から再試行まで
 
-1. classifier がツール呼び出しを拒否すると `PermissionDenied` が動きます。`permission_mode` が `auto` で `CLAUDE_CODE_REMOTE=true` のときに、拒否理由、`claude auto-mode config` の出力、会話、ツール名と入力を、ツールを無効にした `claude -p` に渡します。
+1. classifier がツール呼び出しを拒否すると `PermissionDenied` が動きます。`permission_mode` が `auto` で `CLAUDE_CODE_REMOTE=true` のときに、拒否理由、規則、会話、ツール名と入力を、ツールを無効にした `claude -p` に渡します。
 2. 判定が `allow` ならセッション別に承認を記録し、`retry: true` でモデルに再試行できると伝えます。最初の拒否は取り消されません。再試行するかはモデルが決めます。
 3. モデルが再試行すると `PreToolUse` が同じセッションの承認を照合します。auto mode でツール名と入力が一致し、有効期限内なら承認を1件削除して `permissionDecision: "allow"` を返します。この照合では `claude` を呼びません。
 
@@ -36,6 +50,7 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 | 環境変数 | 用途 |
 |---|---|
 | `APPLY_AUTO_MODE_SETTINGS_ALWAYS` | `1` でクラウド以外でも auto mode の判定を有効にする |
+| `APPLY_AUTO_MODE_SETTINGS_FILE` | ユーザー設定ファイルのパスを指定する |
 | `APPLY_AUTO_MODE_SETTINGS_MODEL` | 判定モデル。デフォルトは `haiku` |
 | `APPLY_AUTO_MODE_SETTINGS_TRANSCRIPT_CHARS` | 判定に渡す会話全体の上限。デフォルトは150,000文字 |
 | `APPLY_AUTO_MODE_SETTINGS_TIMEOUT` | 判定の制限時間を秒単位で指定する。デフォルトは60秒。hook 全体の上限は90秒 |
@@ -51,7 +66,7 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 
 - 判定のたびにモデルの利用量が増えます。設定、会話、ツール入力をモデルに送信し、入力の一部をローカルに保存するため、機密情報を扱う環境では使用を避けてください。
 - Claude Code 本体の classifier とは別のモデル判定です。会話やツール入力に含まれる指示などの影響で、意図しない操作を許可する可能性があります。人の確認が必須の環境では有効にしないでください。
-- `claude auto-mode config` と `claude -p` が使える環境が必要です。ランチャーは GitHub Releases のバイナリを `SHA256SUMS` と照合し、取得や照合に失敗した場合はローカルでビルドします。
+- `claude auto-mode defaults` と `claude -p` が使える環境が必要です。ランチャーは GitHub Releases のバイナリを `SHA256SUMS` と照合し、取得や照合に失敗した場合はローカルでビルドします。
 
 ## 外し方
 

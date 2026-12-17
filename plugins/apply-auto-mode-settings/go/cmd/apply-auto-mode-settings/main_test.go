@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,8 +17,8 @@ set -eu
 echo "$1" >> "$XDG_STATE_HOME/calls"
 case "$1" in
   auto-mode)
-    [ "$2" = config ] && [ "$CASE" != config-error ] || exit 1
-    echo '{"allow":["Run unit tests"],"soft_deny":[],"hard_deny":[],"environment":[]}' ;;
+    [ "$2" = defaults ] && [ "$CASE" != defaults-error ] || exit 1
+    echo '{"allow":["default allow"],"soft_deny":["default soft"],"hard_deny":["default hard"],"environment":["default environment"]}' ;;
   -p)
     [ "$APPLY_AUTO_MODE_SETTINGS_CHILD" = 1 ]
     cat > "$XDG_STATE_HOME/prompt"
@@ -32,17 +33,99 @@ case "$1" in
 esac
 `
 
-func TestTranscriptPrompt(t *testing.T) {
+func setupClaude(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "claude")
 	if err := os.WriteFile(fake, []byte(fakeClaude), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CASE", "defer")
+	t.Setenv("HOME", dir)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv(prefix+"FILE", "")
+	t.Setenv("CASE", "allow")
 	t.Setenv("XDG_STATE_HOME", dir)
 	t.Setenv(prefix+"CLAUDE", fake)
 	t.Setenv(prefix+"CHILD", "")
 	t.Setenv("CLAUDE_CODE_REMOTE", "true")
+	writeSettings(t, filepath.Join(dir, ".claude", "settings.json"), `{"autoMode":{"allow":["Run unit tests"]}}`)
+	return dir
+}
+
+func writeSettings(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUserRules(t *testing.T) {
+	for _, source := range []string{"home", "config-dir", "file", "missing", "invalid", "no-auto-mode", "project"} {
+		t.Run(source, func(t *testing.T) {
+			dir := setupClaude(t)
+			project := filepath.Join(dir, "repo")
+			projectFile := filepath.Join(project, ".claude", "settings.json")
+			writeSettings(t, projectFile, `{"autoMode":{"allow":["project rule"]}}`)
+			t.Chdir(project)
+			t.Setenv("CLAUDE_PROJECT_DIR", project)
+			path := filepath.Join(dir, ".claude", "settings.json")
+			if source != "home" {
+				cfg := filepath.Join(dir, "config")
+				t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+				path = filepath.Join(cfg, "settings.json")
+			}
+			if source == "file" {
+				path = filepath.Join(dir, "custom.json")
+				t.Setenv(prefix+"FILE", path)
+			}
+			switch source {
+			case "missing":
+			case "project":
+				t.Setenv(prefix+"FILE", projectFile)
+			case "invalid":
+				writeSettings(t, path, `{"autoMode":`)
+			case "no-auto-mode":
+				writeSettings(t, path, `{"other":true}`)
+			default:
+				writeSettings(t, path, `{"autoMode":{"allow":["first","$defaults","last"],"environment":["custom"],"soft_deny":[]}}`)
+			}
+			var out bytes.Buffer
+			hook("permission-denied", strings.NewReader(`{"permission_mode":"auto","session_id":"test","reason":"denied","tool_name":"Bash","tool_input":{"command":"go test"}}`), &out)
+			prompt, err := os.ReadFile(filepath.Join(dir, "prompt"))
+			if source != "home" && source != "config-dir" && source != "file" {
+				if !os.IsNotExist(err) || out.Len() != 0 {
+					t.Fatal("unexpected classification")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Settings map[string][]string `json:"settings"`
+				User     map[string][]string `json:"user_rules"`
+			}
+			if err = json.Unmarshal(prompt, &got); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string][]string{"allow": {"first", "default allow", "last"}, "environment": {"custom"}, "hard_deny": {"default hard"}, "soft_deny": {}}
+			if !reflect.DeepEqual(got.Settings, want) {
+				t.Errorf("settings: %v", got.Settings)
+			}
+			user := map[string][]string{"allow": {"first", "last"}, "environment": {"custom"}, "soft_deny": {}}
+			if !reflect.DeepEqual(got.User, user) {
+				t.Errorf("user_rules: %v", got.User)
+			}
+		})
+	}
+}
+
+func TestTranscriptPrompt(t *testing.T) {
+	dir := setupClaude(t)
+	t.Setenv("CASE", "defer")
 	path := filepath.Join(dir, "conversation.jsonl")
 	transcript := `{"type":"user","message":{"content":"最初"}}
 {"type":"user","message":{"content":[{"type":"tool_result","content":"` + strings.Repeat("x", 4<<20) + `"}]}}
@@ -104,26 +187,18 @@ func TestPermissionDenied(t *testing.T) {
 		{"default", true, false}, {"child", true, false}, {"local", true, false},
 		{"unevaluated", true, false}, {"unavailable", true, false},
 		{"allow", false, true}, {"always", false, true}, {"defer", false, false},
-		{"invalid", false, false}, {"failure", false, false}, {"timeout", false, false}, {"config-error", false, false},
+		{"invalid", false, false}, {"failure", false, false}, {"timeout", false, false}, {"defaults-error", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			fake := filepath.Join(dir, "claude")
-			if err := os.WriteFile(fake, []byte(fakeClaude), 0700); err != nil {
-				t.Fatal(err)
-			}
+			dir := setupClaude(t)
 			path := filepath.Join(dir, "conversation.jsonl")
 			if err := os.WriteFile(path, []byte(`{"type":"user","message":{"content":"テストを実行してください"}}
 {"type":"assistant","message":{"content":[{"type":"text","text":"実行します"}]}}`), 0600); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("CASE", tc.name)
-			t.Setenv("XDG_STATE_HOME", dir)
-			t.Setenv(prefix+"CLAUDE", fake)
 			t.Setenv(prefix+"TIMEOUT", "1")
-			t.Setenv(prefix+"CHILD", "")
 			t.Setenv(prefix+"ALWAYS", "")
-			t.Setenv("CLAUDE_CODE_REMOTE", "true")
 			mode := "auto"
 			reason := "original classifier concern"
 			switch tc.name {
@@ -197,16 +272,7 @@ func TestPermissionDenied(t *testing.T) {
 }
 
 func TestPreToolUse(t *testing.T) {
-	dir := t.TempDir()
-	fake := filepath.Join(dir, "claude")
-	if err := os.WriteFile(fake, []byte(fakeClaude), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_STATE_HOME", dir)
-	t.Setenv(prefix+"CLAUDE", fake)
-	t.Setenv(prefix+"CHILD", "")
-	t.Setenv("CLAUDE_CODE_REMOTE", "true")
-	t.Setenv("CASE", "allow")
+	dir := setupClaude(t)
 	call := func(event, session, tool, input string) string {
 		data, _ := json.Marshal(request{Mode: "auto", Session: session, Tool: tool, Input: json.RawMessage(input), Reason: "denied"})
 		var out bytes.Buffer
