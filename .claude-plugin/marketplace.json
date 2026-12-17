@@ -8,6 +8,11 @@
   },
   "plugins": [
     {
+      "name": "consumer-auto-mode",
+      "source": "./plugins/consumer-auto-mode",
+      "description": "Claude の consumer プラン（Free・Pro・Max）のクラウドセッションで、ユーザー設定の autoMode を auto mode の判定に効かせる（classifier が拒否した操作をその規則で判定し直し、許可した再試行を1回だけ通す）。"
+    },
+    {
       "name": "figure-docs",
       "source": "./plugins/figure-docs",
       "description": "図を表示できる返信（SVG や HTML を描くツールがある返信、Mermaid を表示できる返信）と文書（HTML、Markdown、Word、PDF、Artifact）で、図を先に考えて描く skill。図の選び方、図の中の文字・フォント・大きさの基準、事業の図112種・開発の図38種の見本を備える。"
