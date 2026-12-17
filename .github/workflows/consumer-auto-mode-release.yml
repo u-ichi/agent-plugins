@@ -1,0 +1,71 @@
+name: consumer-auto-mode release
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - plugins/consumer-auto-mode/go/**
+      - plugins/consumer-auto-mode/tools/consumer-auto-mode
+      - .github/workflows/consumer-auto-mode-release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# ブランチごとに分ける。1つの group にすると、待っている run が後の push の run に
+# 置き換えられて cancel され、main の hash の release が作られないことがあるため。
+concurrency:
+  group: consumer-auto-mode-release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.24.x
+      - name: Test
+        run: go -C plugins/consumer-auto-mode/go test ./...
+      - name: Compute source hash
+        id: hash
+        run: echo "hash=$(sh plugins/consumer-auto-mode/tools/consumer-auto-mode --source-hash)" >> "$GITHUB_OUTPUT"
+      - name: Check existing release
+        id: exists
+        run: |
+          if gh release view "consumer-auto-mode-${{ steps.hash.outputs.hash }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build
+        if: steps.exists.outputs.exists == 'false'
+        working-directory: plugins/consumer-auto-mode/go
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          for t in linux/amd64 linux/arm64 darwin/arm64; do
+            GOOS=${t%/*} GOARCH=${t#*/} go build -o "$RUNNER_TEMP/dist/consumer-auto-mode-${t%/*}-${t#*/}" ./cmd/consumer-auto-mode
+          done
+          cd "$RUNNER_TEMP/dist"
+          sha256sum consumer-auto-mode-linux-amd64 consumer-auto-mode-linux-arm64 consumer-auto-mode-darwin-arm64 > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create release
+        if: steps.exists.outputs.exists == 'false'
+        env:
+          HASH: ${{ steps.hash.outputs.hash }}
+        run: |
+          flag=--prerelease
+          [ "$GITHUB_REF" = "refs/heads/main" ] && flag=
+          gh release create "consumer-auto-mode-$HASH" $flag \
+            --target "$GITHUB_SHA" \
+            --title "consumer-auto-mode $HASH" \
+            --notes "consumer-auto-mode built from plugins/consumer-auto-mode/go at $GITHUB_SHA" \
+            "$RUNNER_TEMP"/dist/consumer-auto-mode-linux-amd64 \
+            "$RUNNER_TEMP"/dist/consumer-auto-mode-linux-arm64 \
+            "$RUNNER_TEMP"/dist/consumer-auto-mode-darwin-arm64 \
+            "$RUNNER_TEMP"/dist/SHA256SUMS \
+            || gh release view "consumer-auto-mode-$HASH" --json assets -q ".assets[].name" | grep -qx SHA256SUMS
