@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "consumer-auto-mode",
-  "description": "Claude の consumer プラン（Free・Pro・Max）のクラウドセッションで、ユーザー設定の autoMode を auto mode の判定に効かせる（classifier が拒否した操作をその規則で判定し直し、許可した再試行を1回だけ通す）。",
+  "description": "Claude の consumer プラン（Free・Pro・Max・Ultra）のクラウドセッションでは autoMode の規則が auto mode の classifier に効かない（効かせられるのは Team・Enterprise の server-managed settings だけ）。この plugin は設定リポジトリで管理した autoMode の規則で、classifier が拒否した操作を判定し直し、許可した再試行を1回だけ通す。",
   "author": {
     "name": "u-ichi"
   },

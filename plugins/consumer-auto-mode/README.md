@@ -1,10 +1,31 @@
 # consumer-auto-mode
 
-Claude の consumer プラン（Free・Pro・Max）のクラウドセッションで、ユーザー設定の `autoMode` を auto mode の判定に使う plugin です。classifier が拒否したツール呼び出しをユーザーの規則で判定し直し、許可した再試行を1回だけ通します。
+Claude の consumer プラン（Free・Pro・Max・Ultra）のクラウドセッションでは、自分の `autoMode` の規則を auto mode の classifier の判定に使う手段がありません。クラウドセッションで classifier に `autoMode` の規則を渡せるのは、Claude for Teams と Claude for Enterprise だけが使える [Server-managed settings](https://code.claude.com/docs/en/server-managed-settings) に限られます。consumer プランではユーザー設定（`~/.claude/settings.json`）に `autoMode` の規則を書いても classifier は読まず、機能しません。
+
+`consumer-auto-mode` は consumer プランのクラウドセッションでも自分の `autoMode` の規則を判定に使うための plugin です。自分の設定リポジトリで規則を管理し、classifier が既定の規則で拒否した操作をその規則で判定し直し、許可した再試行を1回だけ通します。
+
+```mermaid
+flowchart LR
+    subgraph TE["Claude for Teams・Claude for Enterprise"]
+        TE_S["Server-managed settings の autoMode"] --> TE_C["classifier が規則を読んで判定"]
+        TE_C --> TE_R["規則どおりに許可"]
+    end
+
+    subgraph CN["consumer プラン（plugin なし）"]
+        CN_S["ユーザー設定の autoMode<br/>（~/.claude/settings.json）"] -.->|"読まれない"| CN_C["classifier が既定の規則だけで判定"]
+        CN_C --> CN_R["既定の規則で拒否される"]
+    end
+
+    subgraph CP["consumer プラン（consumer-auto-mode あり）"]
+        CP_C["classifier が既定の規則で拒否"] --> CP_PD["PermissionDenied hook が<br/>設定リポジトリの規則で判定し直す"]
+        CP_S["設定リポジトリの autoMode"] --> CP_PD
+        CP_PD --> CP_PT["許可なら PreToolUse hook が<br/>再試行を1回だけ通す"]
+    end
+```
 
 ## 仕組み
 
-Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `autoMode` に規則を追加しても `claude auto-mode config` が既定の規則だけを返すことがあります。`consumer-auto-mode` は設定ファイルを直接読み、`PermissionDenied` hook と `PreToolUse` hook の2段階で再判定と再試行の許可を行います。
+公式ドキュメントの [Configure auto mode](https://code.claude.com/docs/en/auto-mode-config) では、classifier に `autoMode` を渡す場所として `~/.claude/settings.json`、Server-managed settings、`--settings` フラグ、Agent SDK のインライン JSON を挙げており、プロジェクトの `.claude/settings.json` は読みません。[Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web) にはクラウドセッションの設定に `autoMode` を書く方法の記載がありません。Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `autoMode` に規則を追加しても `claude auto-mode config` が既定の規則だけを返し、追加した規則は classifier の判定に反映されません。そのため `consumer-auto-mode` は設定ファイルを直接読み、`PermissionDenied` hook と `PreToolUse` hook の2段階で再判定と再試行の許可を行います。
 
 ```mermaid
 sequenceDiagram
