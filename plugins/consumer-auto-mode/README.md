@@ -1,6 +1,73 @@
 # consumer-auto-mode
 
-Claude の consumer プラン（Free・Pro・Max）のクラウドセッションで、ユーザー設定の autoMode を auto mode の判定に効かせる（classifier が拒否した操作をその規則で判定し直し、許可した再試行を1回だけ通す）。
+Claude の consumer プラン（Free・Pro・Max）のクラウドセッションで、ユーザー設定の `autoMode` を auto mode の判定に使う plugin です。classifier が拒否したツール呼び出しをユーザーの規則で判定し直し、許可した再試行を1回だけ通します。
+
+## 仕組み
+
+Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `autoMode` に規則を追加しても `claude auto-mode config` が既定の規則だけを返すことがあります。`consumer-auto-mode` は設定ファイルを直接読み、`PermissionDenied` hook と `PreToolUse` hook の2段階で再判定と再試行の許可を行います。
+
+```mermaid
+sequenceDiagram
+    participant M as Claude Code
+    participant C as classifier
+    participant PD as PermissionDenied hook
+    participant J as 判定モデル (claude -p)
+    participant S as セッション別の承認記録
+    participant PT as PreToolUse hook
+
+    M->>C: ツール呼び出し
+    C-->>M: 拒否（最初の拒否は取り消されない）
+    M->>PD: PermissionDenied 発火（auto mode かつ CLAUDE_CODE_REMOTE=true）
+    PD->>J: 拒否理由・規則・会話・cwd・ツール名と入力を渡す
+    alt 判定が allow
+        J-->>PD: allow
+        PD->>S: 承認を記録（ツール名・SHA-256・有効期限）
+        PD-->>M: retry: true を返す
+        Note over M: 再試行するかはモデルが決める
+        M->>PT: 同じツール呼び出しを再試行
+        PT->>S: ツール名・SHA-256・有効期限を照合
+        S-->>PT: 一致（承認を1件削除）
+        PT-->>M: permissionDecision: "allow" を返す（claude は呼ばない）
+    else 判定が defer または失敗
+        J-->>PD: defer または失敗
+        PD-->>M: 再試行を促さない
+    end
+```
+
+## 設定の管理
+
+規則は自分の plugin を置いた marketplace のリポジトリ（設定リポジトリ）で Git 管理する運用を想定しています。設定リポジトリ内の plugin ディレクトリに `consumer-auto-mode/settings.json` を置いて変更をレビューし、`main` に入れます。[Claude のプラグイン設定](https://claude.ai/customize/plugins) で `u-ichi/agent-plugins` と設定リポジトリを登録して各 plugin を有効にしておくと、claude.ai が有効な plugin をクラウドセッションの設定ディレクトリ配下へ同期し、`consumer-auto-mode` が同期先から規則を読み取ります。
+
+```mermaid
+flowchart TD
+    subgraph REPO["設定リポジトリ（自分の plugin を置いた marketplace のリポジトリ）"]
+        R1["plugin 配下に consumer-auto-mode/settings.json を配置"]
+        R2["Git で変更をレビューして main に反映"]
+        R1 --> R2
+    end
+
+    subgraph CLAUDE["claude.ai"]
+        CA["Claude のプラグイン設定で<br/>u-ichi/agent-plugins と設定リポジトリを登録・有効化"]
+    end
+
+    subgraph SESSION["クラウドセッション（CLAUDE_CONFIG_DIR または ~/.claude）"]
+        ENV["1. CONSUMER_AUTO_MODE_FILE<br/>指定があればこのファイルだけを読む"]
+        SYNC["2. plugins/synced/ 配下の有効な plugin<br/>現行世代の consumer-auto-mode/settings.json を辞書順で連結"]
+        USER["3. 設定ディレクトリの settings.json<br/>どの plugin にも規則がない場合に読む"]
+        PICK["優先順で1経路から autoMode を読む"]
+        DEF["claude auto-mode defaults --label<br/>拒否理由の角括弧ラベルで既定の規則を取得"]
+        JUDGE["PermissionDenied hook が<br/>user_rules と settings を判定モデルへ渡す"]
+
+        ENV --> PICK
+        SYNC --> PICK
+        USER --> PICK
+        PICK --> JUDGE
+        DEF --> JUDGE
+    end
+
+    R2 --> CA
+    CA -->|"有効な plugin を同期"| SYNC
+```
 
 ## 入れ方
 
@@ -8,7 +75,7 @@ release を取得できない場合は Go 1.24 以降が必要です。初回の
 
 1. [Claude のプラグイン設定](https://claude.ai/customize/plugins) の Add > Add marketplace で `u-ichi/agent-plugins` を追加します。
 2. `consumer-auto-mode` を有効にします。
-3. 設定リポジトリの `plugins/<自分の plugin>/consumer-auto-mode/settings.json` に `{"autoMode":{"allow":["Run unit tests"]}}` の形式で規則を書き、その plugin を有効にします。`CONSUMER_AUTO_MODE_FILE` の指定が最優先です。指定がなければ有効な plugin、ユーザー設定の順に `autoMode` を探します。
+3. 設定リポジトリの `plugins/<自分の plugin>/consumer-auto-mode/settings.json` に `{"autoMode":{"allow":["Run unit tests"]}}` の形式で規則を書き、その plugin を有効にします。`CONSUMER_AUTO_MODE_FILE` の指定が最優先です。指定がなければ有効な plugin、設定ディレクトリの `settings.json` の順に `autoMode` を探します。
 
 Claude Code CLI からインストールする場合は次のコマンドを使います。
 
@@ -17,11 +84,9 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 /plugin install consumer-auto-mode@u-ichi
 ```
 
-手元の CLI ではデフォルトで判定しません。
+手元の Claude Code CLI ではデフォルトで判定しません。
 
 ## 規則の読み方
-
-Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `autoMode` に規則を追加しても `claude auto-mode config` が既定の規則だけを返すことがあります。この plugin は設定ファイルを直接読み、`claude auto-mode defaults --label` で必要な規則だけを取得します。
 
 設定ディレクトリは `CLAUDE_CONFIG_DIR` で指定します。指定がなければ `~/.claude` です。
 
@@ -35,18 +100,18 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 
 規則が見つからない場合や設定ファイルを読み取れない場合、JSON が壊れている場合は再判定しません。プロジェクトの `.claude/settings*.json` は自動で探しません。環境変数で指定したファイルはプロジェクト内でも読むため、信頼できるファイルだけを指定してください。
 
-`user_rules` にはユーザーが書いた4つのリストの規則を `"$defaults"` 以外すべて渡します。`settings` には次の条件で既定の規則を加えます。
+`consumer-auto-mode` は `claude auto-mode defaults --label` で必要な既定の規則だけを取得します。`user_rules` にはユーザーが書いた4つのリストの規則を `"$defaults"` 以外すべて渡します。`settings` には次の条件で既定の規則を加えます。
 
 - 拒否理由の角括弧からラベルを取得します。たとえば `[Git Destructive]` なら `Git Destructive` で始まるラベルを大文字小文字を区別せずに検索します。ラベルがない場合は既定の規則を渡しません。
-- `allow` と `soft_deny` は該当する既定の規則だけを `"$defaults"` の位置に挿入します。ユーザー設定の `settings.json` と `CONSUMER_AUTO_MODE_FILE` で指定したファイルでは、リストを省略すると該当する既定の規則を使い、`"$defaults"` なしでリストを指定するとユーザーの規則だけを使います。
+- `allow` と `soft_deny` は該当する既定の規則だけを `"$defaults"` の位置に挿入します。設定ディレクトリの `settings.json` と `CONSUMER_AUTO_MODE_FILE` で指定したファイルでは、リストを省略すると該当する既定の規則を使い、`"$defaults"` なしでリストを指定するとユーザーの規則だけを使います。
 - `hard_deny` はユーザーの規則に加え、拒否理由にラベルがあるときは既定の規則も渡します。現在の既定の `hard_deny` は `Data Exfiltration` で取得します。
 - `environment` はユーザーが書いたものだけを渡します。
 
 ## 拒否から再試行まで
 
-1. classifier がツール呼び出しを拒否すると `PermissionDenied` が動きます。`permission_mode` が `auto` で `CLAUDE_CODE_REMOTE=true` のときに、拒否理由、規則、会話、元の作業ディレクトリ、ツール名と入力を判定モデルに渡します。判定用の `claude -p` は空の一時ディレクトリで `--safe-mode` を付け、ツールを無効にして起動します。
+1. classifier がツール呼び出しを拒否すると `PermissionDenied` hook が動きます。`permission_mode` が `auto` で `CLAUDE_CODE_REMOTE=true` のときに、拒否理由、規則、会話、元の作業ディレクトリ、ツール名と入力を判定モデルに渡します。判定用の `claude -p` は空の一時ディレクトリで `--safe-mode` を付け、ツールを無効にして起動します。
 2. 判定が `allow` ならセッション別に承認を記録し、`retry: true` でモデルに再試行できると伝えます。最初の拒否は取り消されません。再試行するかはモデルが決めます。
-3. モデルが再試行すると `PreToolUse` が同じセッションの承認を照合します。auto mode でツール名と入力が一致し、有効期限内なら承認を1件削除して `permissionDecision: "allow"` を返します。この照合では `claude` を呼びません。
+3. モデルが再試行すると `PreToolUse` hook が同じセッションの承認を照合します。auto mode でツール名と入力が一致し、有効期限内なら承認を1件削除して `permissionDecision: "allow"` を返します。この照合では `claude` を呼びません。
 
 照合には `cwd` とツール入力の JSON をキー順にそろえた SHA-256 を使います。`Bash` では `description` だけを除きます。作業ディレクトリ、サンドボックスの設定、バックグラウンド実行の指定、タイムアウトなどが変わると承認は使えません。
 
@@ -70,10 +135,14 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 
 ## 記録と制約
 
+### 保存されるファイル
+
 `${XDG_STATE_HOME:-$HOME/.local/state}/consumer-auto-mode/` に次のファイルを保存します。
 
 - `approvals/<session_id>.jsonl` にツール名、照合用のハッシュ、作成時刻、有効期限、規則を記録します。
 - `decisions.jsonl` に再判定と承認の使用を記録します。各行には hook 名、時刻、ツール名、ツール入力の先頭300文字、判定、規則、理由、所要時間、エラーが入ります。再判定の行の `rule_files` に規則ファイルのパスを読み取った順に記録します。`prompt_chars` は `claude -p` に渡したシステムプロンプトと入力 JSON の合計文字数です。`PreToolUse` では0です。このログの書き込みに失敗しても判定は変わりません。
+
+### 制約
 
 - 判定のたびにモデルの利用量が増えます。設定、会話、ツール入力をモデルに送信し、入力の一部をローカルに保存するため、機密情報を扱う環境では使用を避けてください。
 - Claude Code 本体の classifier とは別のモデル判定です。会話やツール入力に含まれる指示などの影響で、意図しない操作を許可する可能性があります。人の確認が必須の環境では有効にしないでください。
@@ -81,4 +150,4 @@ Claude Code 2.1.351 のクラウドセッションでは、ユーザーの `auto
 
 ## 外し方
 
-Claude のプラグイン設定で `consumer-auto-mode` を無効にします。CLI から削除する場合は `/plugin uninstall consumer-auto-mode@u-ichi` を実行します。Claude Code 本体で使う `autoMode` の設定は残してください。判定の記録は自動では削除されません。
+[Claude のプラグイン設定](https://claude.ai/customize/plugins) で `consumer-auto-mode` を無効にします。Claude Code CLI から削除する場合は `/plugin uninstall consumer-auto-mode@u-ichi` を実行します。Claude Code 本体で使う `autoMode` の設定は残してください。判定の記録は自動では削除されません。
