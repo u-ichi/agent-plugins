@@ -67,6 +67,8 @@ projects-core2 reflect [--orca-project <name>] [--request-only]
 projects-core2 record-applied [--orca-project <name>] [--file <path>]
 
 # 前回反映から指示が変わっていないかを確認
+# 「変わりなし」「変わった」「未設定」のいずれかを1行で出力する。
+# 比較できないときは「失敗:」で始まる1行に理由を出す。
 projects-core2 instructions-unchanged [--orca-project <name>] [ref]
 
 # 全プロジェクトの指示サイズを事前検査
