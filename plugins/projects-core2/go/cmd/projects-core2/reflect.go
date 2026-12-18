@@ -78,10 +78,8 @@ func (s state) effectiveTarget() string {
 
 func (s state) unchanged(ref string) (bool, error) {
 	current, err := s.read("current.md")
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
+	currentMissing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !currentMissing {
 		return false, err
 	}
 	c, err := findRepo(s.repo, s.repoDir, s.savedRepoDir)
@@ -97,7 +95,7 @@ func (s state) unchanged(ref string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return same(current, next), nil
+	return !currentMissing && same(current, next), nil
 }
 
 type requestRecord struct {
