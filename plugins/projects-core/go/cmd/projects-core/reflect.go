@@ -53,6 +53,9 @@ func same(a, b string) bool {
 
 func (s state) unchanged(ref string) (bool, error) {
 	current, err := s.read("current.md")
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}

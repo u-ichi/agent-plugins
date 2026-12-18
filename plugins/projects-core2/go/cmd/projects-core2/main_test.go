@@ -229,6 +229,7 @@ func TestUnconfiguredAndInit(t *testing.T) {
 	absent(t, f.state+"/repo")
 	absent(t, f.state+"/project-dir")
 	f.init(leaf)
+	equal(t, f.cli(0, "", "instructions-unchanged"), "変わった\n")
 	put(t, f.state+"/current.md", "keep")
 	equal(t, f.cli(0, "", "init", "--remove"), "切り替え前: "+f.state+"/before-init.md\n")
 	absent(t, f.state+"/repo")
