@@ -168,7 +168,7 @@ Claude Projects で品質を保ちながら手戻りと確認を減らすため�
 | `projects/<project-group>/<project>/CLAUDE.md` | 標準の形（Claude Code の import の書き方） | 中身は `@AGENTS.md` の1行。Claude Code で開いたときにこのディレクトリの `AGENTS.md` を読ませる。 |
 | `projects/<project-group>/<project>/settings.md` | 独自 | このプロジェクトだけの設定。リポジトリ、モデル、定期実行などを書く。 |
 
-ひな形リポジトリ [`u-ichi/projects-core-config-template`](https://github.com/u-ichi/projects-core-config-template) には、コーディネーターとスレッドの役割分担を含むルートの `AGENTS.md` と `CLAUDE.md`、`projects/example/` の `AGENTS.md`・`CLAUDE.md`・`settings.md`、`.claude-plugin/marketplace.json`、および `coordinator-rules`・`thread-rules` などの skill・hook・output style を持つ見本の plugin `plugins/thread-conduct/` が入っている。
+ひな形リポジトリ [`u-ichi/projects-core-config-template`](https://github.com/u-ichi/projects-core-config-template) には、コーディネーターとスレッドの役割分担を含むルートの `AGENTS.md` と `CLAUDE.md`、`projects/example/` の `AGENTS.md`・`CLAUDE.md`・`settings.md`、`.claude-plugin/marketplace.json`、および `coordinator-rules`・`thread-rules` などの skill・hook・output style を持つ plugin `plugins/thread-conduct/` が入っている。
 
 ## 仕組み
 
