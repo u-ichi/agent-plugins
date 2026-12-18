@@ -1,8 +1,14 @@
 # consumer-auto-mode
 
-Claude の consumer プラン（Free・Pro・Max・Ultra）のクラウドセッションでは、自分の `autoMode` の規則を auto mode の classifier の判定に使う手段がありません。クラウドセッションで classifier に `autoMode` の規則を渡せるのは、Claude for Teams と Claude for Enterprise だけが使える [Server-managed settings](https://code.claude.com/docs/en/server-managed-settings) に限られます。consumer プランではユーザー設定（`~/.claude/settings.json`）に `autoMode` の規則を書いても classifier は読まず、機能しません。
+Claude の consumer プラン（Free・Pro・Max・Ultra）のクラウドセッションでは、auto mode 自体は使えますが、自分の `autoMode` の規則を auto mode の classifier の判定に使う手段がありません。クラウドセッションで classifier に `autoMode` の規則を渡せるのは、Claude for Teams と Claude for Enterprise だけが使える [Server-managed settings](https://code.claude.com/docs/en/server-managed-settings) に限られます。consumer プランではユーザー設定（`~/.claude/settings.json`）に `autoMode` の規則を書いても classifier は読まず、機能しません。
 
-`consumer-auto-mode` は consumer プランのクラウドセッションでも自分の `autoMode` の規則を判定に使うための plugin です。自分の設定リポジトリで規則を管理し、classifier が既定の規則で拒否した操作をその規則で判定し直し、許可した再試行を1回だけ通します。
+`consumer-auto-mode` は consumer プランのクラウドセッションでも自分の `autoMode` の規則を判定に使うための plugin です。自分の設定リポジトリで規則を管理し、classifier が既定の規則で拒否した操作をその規則で判定し直し、許可した再試行を1回だけ通します。classifier そのものの判定や既定の規則は変えません。
+
+| 区分 | consumer プランのクラウドセッションでの動作と範囲 |
+|---|---|
+| 標準の auto mode でできること | auto mode 自体は使え、classifier が Anthropic 組み込みの既定の規則で各操作を判定します。作業ディレクトリ内のファイル操作、宣言済み依存のインストール、作業リポジトリへの push のように既定の規則が通す操作は確認なしで進み、force push、本番 deploy、人の承認の無い PR の merge のように既定の規則が止める操作は止まります。 |
+| 標準の auto mode でできないこと | 自分の `autoMode`（`environment`・`allow`・`soft_deny`・`hard_deny`）を足して classifier の判定を変えることはできません。自分のリポジトリで事前に許可済みの本番 deploy や force push を `allow` に書いても、classifier は既定の規則で止め続けます。Claude for Teams と Claude for Enterprise は [Server-managed settings](https://code.claude.com/docs/en/server-managed-settings) で `autoMode` を渡して判定を変えられます。 |
+| `consumer-auto-mode` が足すこと | classifier が操作を止めた後に、設定リポジトリの `autoMode` と既定の規則を判定モデルに渡して判定し直し、許可なら同じ呼び出しの再試行を1回だけ通します。classifier そのものの判定や既定の規則は変えません。 |
 
 ```mermaid
 flowchart LR
@@ -12,16 +18,31 @@ flowchart LR
     end
 
     subgraph CN["consumer プラン（plugin なし）"]
-        CN_S["ユーザー設定の autoMode<br/>（~/.claude/settings.json）"] -.->|"読まれない"| CN_C["classifier が既定の規則だけで判定"]
+        CN_S["ユーザー設定の autoMode<br/>（~/.claude/settings.json）"] -.->|"読まれない"| CN_C["classifier が Anthropic 組み込みの<br/>既定の規則だけで判定"]
         CN_C --> CN_R["既定の規則で拒否される"]
     end
 
     subgraph CP["consumer プラン（consumer-auto-mode あり）"]
-        CP_C["classifier が既定の規則で拒否"] --> CP_PD["PermissionDenied hook が<br/>設定リポジトリの規則で判定し直す"]
+        CP_C["classifier が Anthropic 組み込みの<br/>既定の規則で拒否"] --> CP_PD["PermissionDenied hook が<br/>設定リポジトリの規則で判定し直す"]
         CP_S["設定リポジトリの autoMode"] --> CP_PD
         CP_PD --> CP_PT["許可なら PreToolUse hook が<br/>再試行を1回だけ通す"]
     end
 ```
+
+## 既定の規則
+
+既定の規則は Anthropic が auto mode の classifier に組み込んでいる規則です。`claude auto-mode defaults` を実行すると `environment`、`allow`、`soft_deny`、`hard_deny` の4つのリストとして JSON で出力でき、各規則は「ラベル: 説明文」の英文になっています（[Configure auto mode](https://code.claude.com/docs/en/auto-mode-config#inspect-the-defaults-and-your-effective-config)）。
+
+| リスト | 役割 | Claude Code 2.1.352 の件数と代表例 |
+|---|---|---|
+| `allow` | 既定で止める操作の例外として通す操作 | 16件（Local Operations、Read-Only Operations、Declared Dependencies、Git Push Destination など）。作業ディレクトリ内のファイル操作やロックファイルにある依存のインストールが該当します。 |
+| `soft_deny` | 既定で止める操作 | 72件（Git Destructive、Production Deploy、Permission Grant、Logging/Audit Tampering など）。force push、`git reset --hard`、本番 deploy と migration、`curl \| bash` のような取得したコードの実行、人の承認の無い PR の merge、IAM やリポジトリ権限の付与が該当します（[Permission modes](https://code.claude.com/docs/en/permission-modes#what-the-classifier-blocks-by-default)）。 |
+| `hard_deny` | 利用者が頼んでも止める操作 | 1件（Data Exfiltration）。外部への機密データ送信が該当します。 |
+| `environment` | 信頼する範囲（リポジトリ、ドメイン、バケットなど）の定義 | 21件（Organization、Source control などの欄）。信頼する範囲の既定は作業リポジトリとその remote だけで、ほかは「None configured」になっています。 |
+
+利用者の規則は `"$defaults"` を入れた位置に既定の規則と並べて足します。classifier の拒否理由に付く角括弧（たとえば `[Git Destructive]`）はどの既定の規則で止めたかのラベルです。`consumer-auto-mode` はこのラベルで `claude auto-mode defaults --label` から該当する既定の規則だけを取得して判定モデルに渡します。
+
+`/status` で Auto mode server が Enabled のときは、サーバー側の組み込みの規則が `claude auto-mode defaults` の出力と異なることがあり、サーバー側の規則を出力するコマンドはありません。
 
 ## 仕組み
 
