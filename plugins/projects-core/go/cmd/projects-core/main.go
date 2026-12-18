@@ -97,6 +97,9 @@ func run(args []string) (int, error) {
 	}
 	dir, err := filepath.Abs(env("PROJECTS_CORE_DIR", "/mnt/project-files/projects-core"))
 	if err != nil {
+		if cmd == "instructions-unchanged" {
+			return failure(cmd, err)
+		}
 		return 1, err
 	}
 	s := state{dir: dir}
@@ -140,9 +143,7 @@ func run(args []string) (int, error) {
 	}
 	lock, err := lockDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		if cmd == "reflect" {
-			fmt.Println("反映 未設定")
-		}
+		printUnconfigured(cmd)
 		return 0, nil
 	}
 	if err != nil {
@@ -221,9 +222,7 @@ func run(args []string) (int, error) {
 		return failure(cmd, err)
 	}
 	if r == "" || p == "" {
-		if cmd == "reflect" {
-			fmt.Println("反映 未設定")
-		}
+		printUnconfigured(cmd)
 		return 0, nil
 	}
 	s.repo, s.project = strings.TrimSpace(r), strings.TrimSpace(p)
@@ -248,8 +247,14 @@ func run(args []string) (int, error) {
 		if len(args) == 1 {
 			ref = args[0]
 		}
-		if s.unchanged(ref) {
+		unchanged, err := s.unchanged(ref)
+		if err != nil {
+			return failure(cmd, err)
+		}
+		if unchanged {
 			fmt.Println("変わりなし")
+		} else {
+			fmt.Println("変わった")
 		}
 	case "hook":
 		return configsync.Run(dir, s.write), nil
@@ -257,12 +262,19 @@ func run(args []string) (int, error) {
 	return 0, nil
 }
 
-func failure(cmd string, err error) (int, error) {
+func printUnconfigured(cmd string) {
 	switch cmd {
 	case "reflect":
-		fmt.Printf("失敗: projects-core reflect が止まった（%s）\n", strings.Join(strings.Fields(err.Error()), " "))
-		return 0, nil
+		fmt.Println("反映 未設定")
 	case "instructions-unchanged":
+		fmt.Println("未設定")
+	}
+}
+
+func failure(cmd string, err error) (int, error) {
+	switch cmd {
+	case "reflect", "instructions-unchanged":
+		fmt.Printf("失敗: projects-core %s が止まった（%s）\n", cmd, strings.Join(strings.Fields(err.Error()), " "))
 		return 0, nil
 	}
 	return 1, err

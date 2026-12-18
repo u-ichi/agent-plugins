@@ -152,6 +152,7 @@ func TestReflect(t *testing.T) {
 	sha := mustGit(t, f.bare, "rev-parse", "--short=7", "main")
 	old := strings.Replace(next, "AGENTS.md + projects/g/AGENTS.md + projects/g/p/AGENTS.md", "common.md + projects/p.md", 1)
 	put(t, f.state+"/current.md", old)
+	equal(t, f.cli(0, "", "instructions-unchanged"), "変わった\n")
 	os.Remove(f.state + "/requested") // reflect just requested this sha
 	if !strings.Contains(f.cli(0, "", "reflect"), "update_project_settings") {
 		t.Fatal("old source list suppressed replacement")
@@ -160,13 +161,22 @@ func TestReflect(t *testing.T) {
 	equal(t, f.cli(0, "", "reflect"), "反映 変わりなし "+sha+"\n")
 	equal(t, read(t, f.state+"/applied-sha"), sha)
 	equal(t, f.cli(0, "", "instructions-unchanged"), "変わりなし\n")
-	equal(t, f.cli(0, "", "instructions-unchanged", "missing"), "")
+	f.expectMissingRefFailure()
 	if err := os.Remove(f.seed + "/projects/g/AGENTS.md"); err != nil {
 		t.Fatal(err)
 	}
 	f.commit("remove group")
 	f.expect(leaf, "全体\n\n個別\n\n", "AGENTS.md + projects/g/p/AGENTS.md")
 	f.expect("projects/p", "全体\n\ndirect\n", "AGENTS.md + projects/p/AGENTS.md")
+}
+
+func (f fixture) expectMissingRefFailure() {
+	f.t.Helper()
+	out := f.cli(0, "", "instructions-unchanged", "missing")
+	prefix := "失敗: projects-core instructions-unchanged が止まった（missing: "
+	if !strings.HasPrefix(out, prefix) || !strings.HasSuffix(out, "）\n") || strings.Count(out, "\n") != 1 {
+		f.t.Fatalf("unexpected failure message: %q", out)
+	}
 }
 
 func TestUnconfiguredAndInit(t *testing.T) {
@@ -176,6 +186,7 @@ func TestUnconfiguredAndInit(t *testing.T) {
 			put(t, f.state+"/"+partial, "unused")
 		}
 		equal(t, f.cli(0, "", "reflect"), "反映 未設定\n")
+		equal(t, f.cli(0, "", "instructions-unchanged"), "未設定\n")
 		if partial == "" {
 			absent(t, f.state)
 		} else {
@@ -191,6 +202,8 @@ func TestUnconfiguredAndInit(t *testing.T) {
 	absent(t, f.state+"/repo")
 	absent(t, f.state+"/project-dir")
 	f.init(leaf)
+	equal(t, f.cli(0, "", "instructions-unchanged"), "変わった\n")
+	f.expectMissingRefFailure()
 	put(t, f.state+"/current.md", "keep")
 	equal(t, f.cli(0, "", "init", "--remove"), "切り替え前: "+f.state+"/before-init.md\n")
 	absent(t, f.state+"/repo")

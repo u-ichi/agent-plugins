@@ -209,7 +209,7 @@ plugin `projects-core` は、反映と入れ直しに使う Go のコマンド `
 - `init`：プロジェクトと設定リポジトリのディレクトリの対応を初期設定・解除する。
 - `reflect`：ルート・プロジェクトグループ・プロジェクトの順に `AGENTS.md` をつなぎ、`原文:` 行を付けて 16,000 文字以下かを確かめる。
 - `instruction-size`：全プロジェクトの指示の文字数を事前に確かめる。
-- `instructions-unchanged`：前回反映した SHA からルート・プロジェクトグループ・プロジェクトの `AGENTS.md` が変わっていないかを確かめる。毎時の定期実行で変わっていないときに早く終えるために使う。
+- `instructions-unchanged`：設定中の指示と指定した ref（デフォルトは `origin/main`）から組み立てた指示を比較する。`変わりなし`、`変わった`、`未設定` のいずれかを1行で出力する。比較できないときは `失敗:` で始まる1行に理由を出す。
 - `hook config-sync`：`update_project_settings` の後に `原文:` 行の SHA を記録する。
 - `hook instruction-refresh`：会話への入れ直しを行う。
 
