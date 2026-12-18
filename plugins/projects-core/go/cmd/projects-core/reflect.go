@@ -51,22 +51,26 @@ func same(a, b string) bool {
 	return sourceSHA.ReplaceAllString(a, "${1}${2}") == sourceSHA.ReplaceAllString(b, "${1}${2}")
 }
 
-func (s state) unchanged(ref string) bool {
+func (s state) unchanged(ref string) (bool, error) {
 	current, err := s.read("current.md")
-	if err != nil {
-		return false
+	currentMissing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !currentMissing {
+		return false, err
 	}
 	c, err := findRepo(s.repo, s.repoDir, s.savedRepoDir)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer c.close()
 	sha, err := git(c.dir, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
-		return false
+		return false, fmt.Errorf("%s: %w", ref, err)
 	}
 	next, _, err := assemble(s.repo, s.project, "0000000", fromGit(c.dir, strings.TrimSpace(sha)))
-	return err == nil && same(current, next)
+	if err != nil {
+		return false, err
+	}
+	return !currentMissing && same(current, next), nil
 }
 
 type requestRecord struct {
