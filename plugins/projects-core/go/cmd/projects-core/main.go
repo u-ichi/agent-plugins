@@ -126,13 +126,10 @@ func run(args []string) (int, error) {
 			c.close()
 			return 1, e
 		}
-		kind, e := git(c.dir, "cat-file", "-t", mainRef+":"+project+"/AGENTS.md")
+		e = hasProjectInstructionsInGit(c.dir, project)
 		c.close()
 		if e != nil {
 			return 1, e
-		}
-		if strings.TrimSpace(kind) != "blob" {
-			return 1, fmt.Errorf("%s/AGENTS.md is not a file", project)
 		}
 		if err = os.MkdirAll(dir, 0700); err != nil {
 			return 1, err

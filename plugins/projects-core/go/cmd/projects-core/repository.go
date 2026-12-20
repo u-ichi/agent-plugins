@@ -232,13 +232,32 @@ func findRepo(repo, explicitDir, savedDir string) (checkout, error) {
 }
 
 func paths(project string) []string {
-	result := []string{"AGENTS.md"}
+	result := []string{"AGENTS.md", "AGENTS.claude.md"}
 	dir := ""
 	for _, part := range strings.Split(project, "/") {
 		dir = filepath.Join(dir, part)
-		result = append(result, filepath.Join(dir, "AGENTS.md"))
+		result = append(result, filepath.Join(dir, "AGENTS.md"), filepath.Join(dir, "AGENTS.claude.md"))
 	}
 	return result
+}
+
+func hasProjectInstructionsInGit(dir, project string) error {
+	var lastErr error
+	for _, rel := range []string{project + "/AGENTS.md", project + "/AGENTS.claude.md"} {
+		kind, err := git(dir, "cat-file", "-t", mainRef+":"+rel)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if strings.TrimSpace(kind) == "blob" {
+			return nil
+		}
+		lastErr = fmt.Errorf("%s is not a file", rel)
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return fmt.Errorf("%s/AGENTS.md not found", project)
 }
 
 func assemble(repo, project, sha string, read func(string) (string, error)) (string, []string, error) {

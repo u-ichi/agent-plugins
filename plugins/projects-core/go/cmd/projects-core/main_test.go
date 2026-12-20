@@ -511,3 +511,37 @@ func TestExplicitRepoDirAndDarwinNoScan(t *testing.T) {
 	f.cli(0, "", "init", "--remove")
 	absent(t, f.state+"/repo-dir")
 }
+
+func TestClaudeSpecificInstructions(t *testing.T) {
+	f := setup(t)
+	put(t, f.seed+"/AGENTS.claude.md", "全体Claude\n")
+	put(t, f.seed+"/AGENTS.orca.md", "全体Orca\n")
+	put(t, f.seed+"/projects/g/AGENTS.claude.md", "groupClaude\n")
+	put(t, f.seed+"/"+leaf+"/AGENTS.claude.md", "個別Claude\n")
+	put(t, f.seed+"/"+leaf+"/AGENTS.t3.md", "個別T3\n")
+	put(t, f.seed+"/projects/claude-only/AGENTS.claude.md", "Claude専用のみ\n")
+	f.commit("add claude-specific instructions")
+	mustGit(t, f.clone, "fetch", "origin", "main")
+
+	f.expect(
+		leaf,
+		"全体\n\n全体Claude\n\ngroup\ngroupClaude\n\n個別\n\n個別Claude\n\n",
+		"AGENTS.md + AGENTS.claude.md + projects/g/AGENTS.md + projects/g/AGENTS.claude.md + projects/g/p/AGENTS.md + projects/g/p/AGENTS.claude.md",
+	)
+	f.expect(
+		"projects/claude-only",
+		"全体\n\n全体Claude\n\nClaude専用のみ\n\n",
+		"AGENTS.md + AGENTS.claude.md + projects/claude-only/AGENTS.claude.md",
+	)
+
+	put(t, f.clone+"/AGENTS.claude.md", "全体Claude\n")
+	put(t, f.clone+"/projects/p/AGENTS.claude.md", "directClaude\n")
+	put(t, f.clone+"/projects/claude-only/AGENTS.claude.md", "Claude専用のみ\n")
+	size := f.cli(0, "", "instruction-size", "--repo", repoName)
+	if strings.Count(size, "projects/p:") != 1 {
+		t.Fatalf("expected projects/p once in instruction-size, got:\n%s", size)
+	}
+	if strings.Count(size, "projects/claude-only:") != 1 {
+		t.Fatalf("expected projects/claude-only once in instruction-size, got:\n%s", size)
+	}
+}
