@@ -14,7 +14,7 @@ description: projects-core でClaude Projects の新しいプロジェクトを�
 使い方は次のとおりである。
 
 ```text
-usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-dir <dir>] [--current <file>] | init --remove | reflect [--repo-dir <dir>] | instructions-unchanged [--repo-dir <dir>] [ref] | instruction-size [--repo <owner>/<name>] | hook config-sync}
+usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-dir <dir>] [--current <file>] | init --remove | reflect [--repo-dir <dir>] | instructions-unchanged [--repo-dir <dir>] [ref] | instruction-size [--repo <owner>/<name>] | check-config [--repo <owner>/<name>] [--repo-dir <dir>] [--ref <ref>] [--json] [--strict] | hook config-sync}
 ```
 
 - 状態は共有フォルダ `/mnt/project-files/projects-core/` に置かれ（環境変数 `PROJECTS_CORE_DIR` で変えられる）、プロジェクトごとに別の場所になる。そのため `init` と `reflect` は必ず対象プロジェクトの中のセッションで実行する。
@@ -45,11 +45,13 @@ usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-d
 2. 1行目をそのままこの回の結果として返す。1行目は次のいずれかである。
    - `反映 未設定`（`init` していない。何もしない）
    - `反映 変わりなし <sha>`
+   - `反映 変わりなし <sha>（設定移行を依頼した）`（古い設定構成を検出し、2行目以降に修正依頼文を出力）
    - `反映 <sha>（依頼した）`
    - `反映 <sha> 依頼済み`（3時間以内に依頼済み。何もしない）
    - `反映 <sha> 上限超え`
+   - `反映 <sha> 設定移行待ち（依頼した）` / `反映 <sha> 設定移行待ち（依頼済み）`
    - `失敗: …`
-3. 2行目以降があれば、その文を変えずにそのままコーディネーターに送る（`反映 <sha>（依頼した）` のときは置き換えの依頼、`反映 <sha> 上限超え` のときは 16,000 文字の上限を超えたため反映しておらず設定リポジトリで削る PR を出す旨の知らせ）。依頼文の再送は `reflect` が決めるため、スレッドは自分で再送しない。`反映 <sha>（依頼した）` の後、3時間たっても置き換えを確認できなければ `reflect` が依頼文を1回だけ出し直し、その再送からさらに3時間たっても確認できなければ `失敗:` を返す。最初の依頼から6時間以上たってから次の `reflect` が動いたときは、再送せずに `失敗:` を返す。
+3. 2行目以降があれば、その文を変えずにそのままコーディネーターに送る（`反映 <sha>（依頼した）` のときは置き換えの依頼、`反映 <sha> 上限超え` のときは 16,000 文字の上限を超えた旨の知らせ、`設定移行を依頼した`・`設定移行待ち（依頼した）` のときは設定リポジトリの移行 PR 作成依頼）。依頼文の再送は `reflect` が決めるため、スレッドは自分で再送しない。`反映 <sha>（依頼した）` の後、3時間たっても置き換えを確認できなければ `reflect` が依頼文を1回だけ出し直し、その再送からさらに3時間たっても確認できなければ `失敗:` を返す。最初の依頼から6時間以上たってから次の `reflect` が動いたときは、再送せずに `失敗:` を返す。
 4. 1行目が `失敗:` で始まるときは、その行を利用者に見える形で報告する。
 
 - 置き換えの可否は判定しない。`main` に merge された内容はレビュー済みとして扱う。

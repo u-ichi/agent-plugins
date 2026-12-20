@@ -94,6 +94,7 @@ esac
 	}
 	t.Setenv("PATH", filepath.Dir(wrapper)+":"+os.Getenv("PATH"))
 	mustGit(t, "", "init", "-q", "--bare", "-b", "main", f.bare)
+	put(t, f.seed+"/projects-core.json", "{\n  \"schemaVersion\": 2\n}\n")
 	put(t, f.seed+"/AGENTS.md", "全体\n")
 	put(t, f.seed+"/projects/g/AGENTS.md", "group")
 	put(t, f.seed+"/"+leaf+"/AGENTS.md", "個別\n")

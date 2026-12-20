@@ -231,7 +231,16 @@ func findRepo(repo, explicitDir, savedDir string) (checkout, error) {
 	return checkout{path, lock}, nil
 }
 
-func paths(project string) []string {
+func pathsForSchema(project string, schemaVersion int) []string {
+	if schemaVersion < 2 {
+		result := []string{"AGENTS.md"}
+		dir := ""
+		for _, part := range strings.Split(project, "/") {
+			dir = filepath.Join(dir, part)
+			result = append(result, filepath.Join(dir, "AGENTS.md"))
+		}
+		return result
+	}
 	result := []string{"AGENTS.md", "AGENTS.claude.md"}
 	dir := ""
 	for _, part := range strings.Split(project, "/") {
@@ -241,48 +250,59 @@ func paths(project string) []string {
 	return result
 }
 
-func hasProjectInstructionsInGit(dir, project string) error {
-	var lastErr error
+func hasProjectInstructionsInGit(dir, project string, schemaVersion int) error {
+	if schemaVersion < 2 {
+		kind, err := git(dir, "cat-file", "-t", mainRef+":"+project+"/AGENTS.md")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(kind) != "blob" {
+			return fmt.Errorf("%s/AGENTS.md is not a file", project)
+		}
+		return nil
+	}
+	var errs []string
 	for _, rel := range []string{project + "/AGENTS.md", project + "/AGENTS.claude.md"} {
 		kind, err := git(dir, "cat-file", "-t", mainRef+":"+rel)
 		if err != nil {
-			lastErr = err
+			errs = append(errs, fmt.Sprintf("%s: %v", rel, err))
 			continue
 		}
 		if strings.TrimSpace(kind) == "blob" {
 			return nil
 		}
-		lastErr = fmt.Errorf("%s is not a file", rel)
+		errs = append(errs, fmt.Sprintf("%s is not a file", rel))
 	}
-	if lastErr != nil {
-		return lastErr
-	}
-	return fmt.Errorf("%s/AGENTS.md not found", project)
+	return fmt.Errorf("%s has neither AGENTS.md nor AGENTS.claude.md (%s)", project, strings.Join(errs, "; "))
 }
 
-func assemble(repo, project, sha string, read func(string) (string, error)) (string, []string, error) {
+func assembleWithConfig(repo, project, sha string, read func(string) (string, error)) (string, []string, repoConfig, bool, error) {
+	cfg, hasCfg, err := readRepoConfig(read)
+	if err != nil {
+		return "", nil, repoConfig{}, false, err
+	}
 	var out strings.Builder
 	var sources []string
-	for _, p := range paths(project) {
+	for _, p := range pathsForSchema(project, cfg.SchemaVersion) {
 		s, err := read(p)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return "", nil, err
+			return "", nil, repoConfig{}, false, err
 		}
 		if len(s) == 0 {
 			continue
 		}
 		if !utf8.ValidString(s) {
-			return "", nil, fmt.Errorf("%s: invalid UTF-8", p)
+			return "", nil, repoConfig{}, false, fmt.Errorf("%s: invalid UTF-8", p)
 		}
 		out.WriteString(s)
 		out.WriteByte('\n')
 		sources = append(sources, p)
 	}
 	fmt.Fprintf(&out, "原文: %s@%s（%s）", repo, sha, strings.Join(sources, " + "))
-	return out.String(), sources, nil
+	return out.String(), sources, cfg, hasCfg, nil
 }
 
 func fromGit(dir, ref string) func(string) (string, error) {

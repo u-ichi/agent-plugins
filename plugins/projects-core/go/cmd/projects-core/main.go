@@ -21,7 +21,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-const usage = "usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-dir <dir>] [--current <file>] | init --remove | reflect [--repo-dir <dir>] | instructions-unchanged [--repo-dir <dir>] [ref] | instruction-size [--repo <owner>/<name>] | hook config-sync | hook instruction-refresh [1|2]}"
+const usage = "usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-dir <dir>] [--current <file>] | init --remove | reflect [--repo-dir <dir>] | instructions-unchanged [--repo-dir <dir>] [ref] | instruction-size [--repo <owner>/<name>] | check-config [--repo <owner>/<name>] [--repo-dir <dir>] [--ref <ref>] [--json] [--strict] | hook config-sync | hook instruction-refresh [1|2]}"
 
 func invalid() (int, error) { return 2, errors.New(usage) }
 func main() {
@@ -39,8 +39,8 @@ func run(args []string) (int, error) {
 	cmd := args[0]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var repo, project, currentPath, repoDir string
-	var remove bool
+	var repo, project, currentPath, repoDir, ref string
+	var remove, jsonOut, strict bool
 	nonEmptyPath := func(dst *string) func(string) error {
 		return func(path string) error {
 			if path == "" {
@@ -59,6 +59,12 @@ func run(args []string) (int, error) {
 		fallthrough
 	case "instruction-size":
 		fs.StringVar(&repo, "repo", "", "")
+	case "check-config":
+		fs.StringVar(&repo, "repo", "", "")
+		fs.Func("repo-dir", "", nonEmptyPath(&repoDir))
+		fs.StringVar(&ref, "ref", "", "")
+		fs.BoolVar(&jsonOut, "json", false, "")
+		fs.BoolVar(&strict, "strict", false, "")
 	case "reflect", "instructions-unchanged":
 		fs.Func("repo-dir", "", nonEmptyPath(&repoDir))
 	case "hook":
@@ -95,6 +101,9 @@ func run(args []string) (int, error) {
 	if cmd == "instruction-size" {
 		return worktree(repo)
 	}
+	if cmd == "check-config" {
+		return runCheckConfig(repo, repoDir, ref, jsonOut, strict)
+	}
 	dir, err := filepath.Abs(env("PROJECTS_CORE_DIR", "/mnt/project-files/projects-core"))
 	if err != nil {
 		if cmd == "instructions-unchanged" {
@@ -129,7 +138,12 @@ func run(args []string) (int, error) {
 			c.close()
 			return 1, e
 		}
-		e = hasProjectInstructionsInGit(c.dir, project)
+		cfg, _, cfgErr := readRepoConfig(fromGit(c.dir, mainRef))
+		if cfgErr != nil {
+			c.close()
+			return 1, cfgErr
+		}
+		e = hasProjectInstructionsInGit(c.dir, project, cfg.SchemaVersion)
 		c.close()
 		if e != nil {
 			return 1, e
@@ -181,7 +195,7 @@ func run(args []string) (int, error) {
 				return 1, err
 			}
 		}
-		for _, name := range []string{"requested", "applied-sha"} {
+		for _, name := range []string{"requested", "applied-sha", migrationNoticeFile} {
 			if err = os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return 1, err
 			}
