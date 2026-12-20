@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const testCIDeployKey = "upl_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -93,6 +95,11 @@ func TestCIUploadMerge(t *testing.T) {
 		{"not ok", 200, `{"ok":false,"revision_id":"rev_test"}`, ""},
 		{"missing revision", 200, `{"ok":true}`, ""},
 		{"invalid revision", 200, `{"ok":true,"revision_id":"other"}`, ""},
+		{"empty suffix", 200, `{"ok":true,"revision_id":"rev_"}`, ""},
+		{"newline", 200, `{"ok":true,"revision_id":"rev_x\ny"}`, ""},
+		{"files key", 200, `{"ok":true,"revision_id":"rev_x","files":["` + testCIDeployKey + `"]}`, ""},
+		{"entry key", 200, `{"ok":true,"revision_id":"rev_x","entry_path":"` + testCIDeployKey + `.html"}`, ""},
+		{"url key", 200, `{"ok":true,"revision_id":"rev_x","url":"https://example.org/` + testCIDeployKey + `"}`, ""},
 		{"reflected key", 200, `{"ok":true,"revision_id":"rev_` + testCIDeployKey + `"}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,6 +153,9 @@ func TestCIUploadMerge(t *testing.T) {
 				t.Fatal("deploy key exposed")
 			}
 			if tc.wantResult == "" {
+				if _, err := os.Stat(result); !os.IsNotExist(err) {
+					t.Error("saved a rejected result")
+				}
 				if code != 1 || output != "" || message == "" {
 					t.Error("expected failure with stderr only")
 				}
@@ -162,6 +172,62 @@ func TestCIUploadMerge(t *testing.T) {
 	}
 }
 
+func TestCIUploadOnlyMergeAllowsAssetsWithoutHTML(t *testing.T) {
+	archive := writeCIArchive(t, ciZipFixture{"style.css", "body{}"})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("merge") != "1" {
+			t.Error("sent assets without HTML in replacement mode")
+		}
+		io.WriteString(w, `{"ok":true,"revision_id":"rev_test"}`)
+	}))
+	defer server.Close()
+	target := testCITarget(server)
+	if _, err := uploadCISite(archive, target, server.Client().Transport); err == nil {
+		t.Error("accepted replacement without HTML")
+	}
+	target.merge = true
+	if _, err := uploadCISite(archive, target, server.Client().Transport); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCIUploadRejectsKeyInCompleteResponse(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("stage") == "start" {
+			io.WriteString(w, `{"ok":true,"revision_id":"rev_test"}`)
+			return
+		}
+		escaped := strings.Replace(testCIDeployKey, "u", `\u0075`, 1)
+		io.WriteString(w, `{"ok":true,"revision_id":"rev_test","files":2,"entry_path":"index.html","url":"https://example.org/`+escaped+`"}`)
+	}))
+	defer server.Close()
+	if _, err := uploadCISite(testCIArchive(t), testCITarget(server), server.Client().Transport); err == nil {
+		t.Error("accepted key in completed URL")
+	}
+}
+
+func TestCIUploadDeadlineDuringLastAttempt(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) < 4 {
+			w.WriteHeader(502)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	req, err := http.NewRequest(http.MethodPost, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+	defer cancel()
+	if _, err := sendCIUpload(ctx, server.Client().Transport, req, "merge"); err != errCIUploadDeadline || calls.Load() != 4 {
+		t.Errorf("attempts = %d, error = %v", calls.Load(), err)
+	}
+}
+
 func TestCIUploadMergeRejectsInvalidArchivesBeforeSending(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("sent an invalid archive")
@@ -174,7 +240,33 @@ func TestCIUploadMergeRejectsInvalidArchivesBeforeSending(t *testing.T) {
 	if err := os.Rename(testCIArchive(t), wrongName); err != nil {
 		t.Fatal(err)
 	}
-	for _, archive := range []string{wrongName, writeCIArchive(t, ciZipFixture{"../index.html", "article"})} {
+	upper := filepath.Join(t.TempDir(), "docs.ZIP")
+	if err := os.Rename(testCIArchive(t), upper); err != nil {
+		t.Fatal(err)
+	}
+	oversized := filepath.Join(t.TempDir(), "oversized.zip")
+	data, err := os.ReadFile(testCIArchive(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oversized, append(make([]byte, 20<<20), data...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var tooMany, tooLarge []ciZipFixture
+	for i := 0; i < 201; i++ {
+		tooMany = append(tooMany, ciZipFixture{fmt.Sprintf("%d.css", i), ""})
+	}
+	chunk := strings.Repeat("a", 5<<20)
+	for i := 0; i < 5; i++ {
+		tooLarge = append(tooLarge, ciZipFixture{fmt.Sprintf("%d.css", i), chunk})
+	}
+	for _, archive := range []string{
+		wrongName, upper, oversized,
+		writeCIArchive(t, ciZipFixture{"../index.html", "article"}),
+		writeCIArchive(t, tooMany...),
+		writeCIArchive(t, tooLarge...),
+		writeCIArchive(t, ciZipFixture{"style.css", chunk + "a"}),
+	} {
 		if _, err := uploadCISite(archive, target, server.Client().Transport); err == nil {
 			t.Error("accepted an invalid archive")
 		}
