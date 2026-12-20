@@ -23,6 +23,7 @@ func worktree(repo string) (int, error) {
 		return 2, errors.New("usage: projects-core instruction-size --repo <owner>/<name>")
 	}
 	var projects []string
+	seen := map[string]bool{}
 	groups := map[string]bool{}
 	err := filepath.WalkDir("projects", func(path string, d fs.DirEntry, err error) error {
 		if path == "projects" && errors.Is(err, os.ErrNotExist) {
@@ -35,8 +36,11 @@ func worktree(repo string) (int, error) {
 			return nil
 		}
 		dir := filepath.Dir(path)
-		if d.Name() == "AGENTS.md" && dir != "projects" {
-			projects = append(projects, dir)
+		if (d.Name() == "AGENTS.md" || d.Name() == "AGENTS.claude.md") && dir != "projects" {
+			if !seen[dir] {
+				seen[dir] = true
+				projects = append(projects, dir)
+			}
 			for p := filepath.Dir(dir); p != "."; p = filepath.Dir(p) {
 				groups[p] = true
 			}
