@@ -120,9 +120,11 @@ Claude Projects で品質を保ちながら手戻りと確認を減らすため�
 
 設定リポジトリでは、指示を次の3か所に分けて置ける。
 
-- ルートの `AGENTS.md`：全プロジェクト共通の指示
-- プロジェクトグループの `projects/<project-group>/AGENTS.md`：そのプロジェクトグループの下にある複数のプロジェクトに共通する指示
-- プロジェクトのディレクトリの `projects/<project-group>/<project>/AGENTS.md`：1つのプロジェクトだけの指示
+- ルートの `AGENTS.md`（および `schemaVersion: 2` での `AGENTS.claude.md`）：全プロジェクト共通の指示
+- プロジェクトグループの `projects/<project-group>/AGENTS.md`（および `AGENTS.claude.md`）：そのプロジェクトグループの下にある複数のプロジェクトに共通する指示
+- プロジェクトのディレクトリの `projects/<project-group>/<project>/AGENTS.md`（および `AGENTS.claude.md`）：1つのプロジェクトだけの指示
+
+設定リポジトリのルートに `projects-core.json`（`{"schemaVersion": 2}`）を置くと、各階層の `AGENTS.md` の直後に Claude Projects 専用の `AGENTS.claude.md` も連結される。`projects-core.json` が無い既存リポジトリは `schemaVersion: 1` として従来どおり `AGENTS.md` のみを連結して動作し、`projects-core reflect` がコーディネーターへ移行用の修正依頼を自動で送る（`config-migrations.json` で 7 日間重複を抑止し、`main` 側の更新で自動消去する）。今後の構成変更も `projects-core` 内の共通移行ルール一覧へ追加するだけで同じ仕組みで検出・修正依頼できる。
 
 プロジェクトグループは、複数のプロジェクトに共通する指示と設定を置くためのディレクトリで、置くかどうかは任意である。共通にする物が無ければ、`projects/<project>/` のように `projects/` の直下にプロジェクトのディレクトリを置く。
 
@@ -209,7 +211,8 @@ plugin `projects-core` は、反映と入れ直しに使う Go のコマンド `
 - `init`：プロジェクトと設定リポジトリのディレクトリの対応を初期設定・解除する。
 - `reflect`：ルート・プロジェクトグループ・プロジェクトの順に `AGENTS.md` をつなぎ、`原文:` 行を付けて 16,000 文字以下かを確かめる。
 - `instruction-size`：全プロジェクトの指示の文字数を事前に確かめる。
-- `instructions-unchanged`：設定中の指示と指定した ref（デフォルトは `origin/main`）から組み立てた指示を比較する。`変わりなし`、`変わった`、`未設定` のいずれかを1行で出力する。比較できないときは `失敗:` で始まる1行に理由を出す。
+- `check-config`：設定リポジトリの `projects-core.json` と移行ルール一覧を照合し、移行が必要な項目と手順を表示する。
+- `instructions-unchanged`：設定中の指示と指定した ref（デフォルトは `origin/main`）から組み立てた指示、および未送信の設定移行依頼の有無を比較する。`変わりなし`、`変わった`、`未設定` のいずれかを1行で出力する。比較できないときは `失敗:` で始まる1行に理由を出す。
 - `hook config-sync`：`update_project_settings` の後に `原文:` 行の SHA を記録する。
 - `hook instruction-refresh`：会話への入れ直しを行う。
 

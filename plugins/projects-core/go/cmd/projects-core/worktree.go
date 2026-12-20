@@ -22,9 +22,14 @@ func worktree(repo string) (int, error) {
 	if !validRepo(repo) {
 		return 2, errors.New("usage: projects-core instruction-size --repo <owner>/<name>")
 	}
+	cfg, _, err := readRepoConfig(readFile)
+	if err != nil {
+		return 1, err
+	}
 	var projects []string
+	seen := map[string]bool{}
 	groups := map[string]bool{}
-	err := filepath.WalkDir("projects", func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir("projects", func(path string, d fs.DirEntry, err error) error {
 		if path == "projects" && errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -35,8 +40,12 @@ func worktree(repo string) (int, error) {
 			return nil
 		}
 		dir := filepath.Dir(path)
-		if d.Name() == "AGENTS.md" && dir != "projects" {
-			projects = append(projects, dir)
+		match := d.Name() == "AGENTS.md" || (cfg.SchemaVersion >= 2 && d.Name() == "AGENTS.claude.md")
+		if match && dir != "projects" {
+			if !seen[dir] {
+				seen[dir] = true
+				projects = append(projects, dir)
+			}
 			for p := filepath.Dir(dir); p != "."; p = filepath.Dir(p) {
 				groups[p] = true
 			}
@@ -52,7 +61,7 @@ func worktree(repo string) (int, error) {
 		if groups[p] {
 			continue
 		}
-		next, _, err := assemble(repo, p, "0000000", readFile)
+		next, _, _, _, err := assembleWithConfig(repo, p, "0000000", readFile)
 		if err != nil {
 			return 1, err
 		}
