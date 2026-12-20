@@ -66,11 +66,37 @@ func (s state) unchanged(ref string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", ref, err)
 	}
-	next, _, err := assemble(s.repo, s.project, "0000000", fromGit(c.dir, strings.TrimSpace(sha)))
+	rev := strings.TrimSpace(sha)
+	read := fromGit(c.dir, rev)
+	next, _, cfg, hasCfg, err := assembleWithConfig(s.repo, s.project, "0000000", read)
 	if err != nil {
 		return false, err
 	}
-	return !currentMissing && same(current, next), nil
+	if currentMissing || !same(current, next) {
+		return false, nil
+	}
+	findings, err := evaluateConfigMigrations(configCheckContext{
+		Repo:      s.repo,
+		Project:   s.project,
+		SHA:       rev,
+		Config:    cfg,
+		HasConfig: hasCfg,
+		Read:      read,
+	})
+	if err != nil {
+		return false, err
+	}
+	if len(findings) > 0 {
+		noticeState, err := s.loadMigrationNoticeState()
+		if err != nil {
+			return false, err
+		}
+		due, _ := reconcileMigrationNotices(&noticeState, findings, migrationNow(), migrationNoticeCooldown)
+		if len(due) > 0 {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 type requestRecord struct {
@@ -94,10 +120,45 @@ func (s state) reflect() (string, error) {
 		return "", err
 	}
 	sha := strings.TrimSpace(ref)
-	next, paths, err := assemble(s.repo, s.project, sha, fromGit(c.dir, sha))
+	read := fromGit(c.dir, sha)
+	next, paths, cfg, hasCfg, err := assembleWithConfig(s.repo, s.project, sha, read)
 	if err != nil {
 		return "", err
 	}
+	findings, err := evaluateConfigMigrations(configCheckContext{
+		Repo:      s.repo,
+		Project:   s.project,
+		SHA:       sha,
+		Config:    cfg,
+		HasConfig: hasCfg,
+		Read:      read,
+	})
+	if err != nil {
+		return "", err
+	}
+	now := migrationNow()
+	noticeState, err := s.loadMigrationNoticeState()
+	if err != nil {
+		return "", err
+	}
+	due, pruned := reconcileMigrationNotices(&noticeState, findings, now, migrationNoticeCooldown)
+
+	if hasBlockingFinding(findings) {
+		if len(due) > 0 {
+			recordMigrationNotices(&noticeState, due, sha, now)
+			if err = s.saveMigrationNoticeState(noticeState); err != nil {
+				return "", err
+			}
+			return "反映 " + sha + " 設定移行待ち（依頼した）\n" + formatMigrationRequest(s.repo, sha, due, true), nil
+		}
+		if pruned {
+			if err = s.saveMigrationNoticeState(noticeState); err != nil {
+				return "", err
+			}
+		}
+		return "反映 " + sha + " 設定移行待ち（依頼済み）", nil
+	}
+
 	if err = s.write("next.md", next); err != nil {
 		return "", err
 	}
@@ -106,7 +167,27 @@ func (s state) reflect() (string, error) {
 		return "", err
 	}
 	if same(next, current) {
-		return "反映 変わりなし " + sha, s.write("applied-sha", sha)
+		if err = s.write("applied-sha", sha); err != nil {
+			return "", err
+		}
+		if len(due) > 0 {
+			recordMigrationNotices(&noticeState, due, sha, now)
+			if err = s.saveMigrationNoticeState(noticeState); err != nil {
+				return "", err
+			}
+			return "反映 変わりなし " + sha + "（設定移行を依頼した）\n" + formatMigrationRequest(s.repo, sha, due, false), nil
+		}
+		if pruned {
+			if err = s.saveMigrationNoticeState(noticeState); err != nil {
+				return "", err
+			}
+		}
+		return "反映 変わりなし " + sha, nil
+	}
+	if pruned {
+		if err = s.saveMigrationNoticeState(noticeState); err != nil {
+			return "", err
+		}
 	}
 	applied, err := s.optional("applied-sha")
 	if err != nil {
@@ -123,7 +204,6 @@ func (s state) reflect() (string, error) {
 			return "", err
 		}
 	}
-	now := time.Now().UTC()
 	status := "反映 " + sha + "（依頼した）"
 	var message string
 	n := len(utf16.Encode([]rune(next)))
