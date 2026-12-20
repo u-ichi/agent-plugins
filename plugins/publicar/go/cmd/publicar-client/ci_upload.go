@@ -33,6 +33,7 @@ type ciUploadTarget struct {
 	projectID string
 	key       string
 	requestID string
+	merge     bool
 }
 
 type ciUploadResult struct {
@@ -46,6 +47,7 @@ type ciUploadResult struct {
 func runCIUpload(args []string) int {
 	flags := flag.NewFlagSet("publicar-client ci-upload", flag.ContinueOnError)
 	archive := flags.String("archive", "tmp/publicar/docs.zip", "公開用ZIPのパス")
+	merge := flags.Bool("merge", false, "ZIP内のファイルだけを上書き・追加する")
 	resultPath := flags.String("result", "tmp/publicar/result.json", "公開結果JSONの保存先")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -72,6 +74,7 @@ func runCIUpload(args []string) int {
 		projectID: projectID,
 		key:       key,
 		requestID: "gh-" + runID + "-" + attempt,
+		merge:     *merge,
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -131,7 +134,31 @@ func uploadCISite(archive string, target ciUploadTarget, transport http.RoundTri
 		!ciDeployKeyPattern.MatchString(target.key) {
 		return ciUploadResult{}, errors.New("プロジェクト、要求ID、キーの設定を確認してください")
 	}
-	entries, paths, manifest, err := readCIArchive(archive)
+	file, err := os.Open(archive)
+	if err != nil {
+		return ciUploadResult{}, errCIUploadInput
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return ciUploadResult{}, errCIUploadInput
+	}
+	var source io.ReaderAt = file
+	var zipBody []byte
+	if target.merge {
+		if !strings.HasSuffix(archive, ".zip") {
+			return ciUploadResult{}, errCIUploadInput
+		}
+		if info.Size() > ciMaxTotalBytes {
+			return ciUploadResult{}, errors.New("ZIP の容量またはファイル数が上限を超えています")
+		}
+		zipBody = make([]byte, info.Size())
+		if _, err := io.ReadFull(file, zipBody); err != nil {
+			return ciUploadResult{}, errCIUploadInput
+		}
+		source = bytes.NewReader(zipBody)
+	}
+	entries, paths, manifest, err := readCIArchive(source, info.Size(), target.merge)
 	if err != nil {
 		return ciUploadResult{}, err
 	}
@@ -142,9 +169,13 @@ func uploadCISite(archive string, target ciUploadTarget, transport http.RoundTri
 	send := func(stage string, body []byte, path string) (map[string]json.RawMessage, error) {
 		requestURL := deployURL + "?stage=" + stage
 		contentType := "application/octet-stream"
-		if stage == "start" {
+		switch stage {
+		case "merge":
+			requestURL = deployURL + "?name=" + url.QueryEscape(path) + "&merge=1"
+			contentType = "application/zip"
+		case "start":
 			contentType = "application/json"
-		} else if stage == "file" {
+		case "file":
 			requestURL += "&path=" + url.QueryEscape(path)
 		}
 		request, err := http.NewRequest(http.MethodPost, requestURL, bytes.NewReader(body))
@@ -156,7 +187,34 @@ func uploadCISite(archive string, target ciUploadTarget, transport http.RoundTri
 		request.Header.Set("User-Agent", "publicar-uploader/1.0 (+https://github.com/u-ichi/agent-plugins)")
 		request.Header.Set("Content-Type", contentType)
 		request.Header.Set("Accept-Encoding", "identity")
-		return sendCIUpload(ctx, transport, request, stage)
+		response, err := sendCIUpload(ctx, transport, request, stage)
+		if err == nil && (stage == "merge" || stage == "complete") && ciResultContainsKey(response, target.key) {
+			return nil, errCIUploadInput
+		}
+		return response, err
+	}
+
+	if target.merge {
+		completed, err := send("merge", zipBody, filepath.Base(archive))
+		if err == errCIUploadDeadline {
+			return ciUploadResult{}, errors.New("ZIP送信の実行期限を超えました。公開確定結果を確認してください")
+		}
+		if err != nil {
+			return ciUploadResult{}, err
+		}
+		var revision, entryPath string
+		if string(completed["ok"]) != "true" || json.Unmarshal(completed["revision_id"], &revision) != nil ||
+			!ciRevisionPattern.MatchString(revision) {
+			return ciUploadResult{}, errors.New("publicarの公開確定結果が一致しません")
+		}
+		_ = json.Unmarshal(completed["entry_path"], &entryPath)
+		return ciUploadResult{
+			OK:         true,
+			RevisionID: revision,
+			Files:      completed["files"],
+			EntryPath:  entryPath,
+			URL:        completed["url"],
+		}, nil
 	}
 
 	started, err := send("start", manifest, "")
@@ -212,6 +270,26 @@ func uploadCISite(archive string, target ciUploadTarget, transport http.RoundTri
 	}, nil
 }
 
+func ciResultContainsKey(response map[string]json.RawMessage, key string) bool {
+	for _, field := range []string{"revision_id", "files", "entry_path", "url"} {
+		decoder := json.NewDecoder(bytes.NewReader(response[field]))
+		decoder.UseNumber()
+		for {
+			token, err := decoder.Token()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return true
+			}
+			if value, ok := token.(string); ok && strings.Contains(value, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func sendCIUpload(ctx context.Context, transport http.RoundTripper, request *http.Request, stage string) (map[string]json.RawMessage, error) {
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
@@ -224,6 +302,9 @@ func sendCIUpload(ctx context.Context, transport http.RoundTripper, request *htt
 		}
 		value, retry, err := receiveCIUploadResponse(transport, outbound, stage)
 		cancel()
+		if err != nil && ctx.Err() != nil {
+			return nil, errCIUploadDeadline
+		}
 		if !retry || attempt == 3 {
 			return value, err
 		}
@@ -243,7 +324,14 @@ func receiveCIUploadResponse(transport http.RoundTripper, request *http.Request,
 		return nil, true, fmt.Errorf("publicar %s: 通信に失敗しました", stage)
 	}
 	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	success := response.StatusCode >= 200 && response.StatusCode < 300
+	if stage == "merge" {
+		success = response.StatusCode == http.StatusOK || response.StatusCode == http.StatusCreated
+		if response.StatusCode == http.StatusRequestEntityTooLarge {
+			return nil, false, errors.New("publicar merge: HTTP 413: ZIP の容量またはファイル数が上限を超えています")
+		}
+	}
+	if !success {
 		retry := false
 		switch response.StatusCode {
 		case 408, 429, 500, 502, 503, 504:

@@ -24,19 +24,19 @@ type ciArchiveEntry struct {
 	content []byte
 }
 
-func readCIArchive(archive string) ([]ciArchiveEntry, map[string]bool, []byte, error) {
+const ciMaxTotalBytes = 20 * 1024 * 1024
+
+func readCIArchive(archive io.ReaderAt, size int64, merge bool) ([]ciArchiveEntry, map[string]bool, []byte, error) {
 	const (
 		maxFiles       = 200
-		maxTotalBytes  = 20 * 1024 * 1024
 		maxFileBytes   = 5 * 1024 * 1024
 		maxManifest    = 128 * 1024
 		zipMethodBzip2 = 12
 	)
-	bundle, err := zip.OpenReader(archive)
+	bundle, err := zip.NewReader(archive, size)
 	if err != nil && !errors.Is(err, zip.ErrInsecurePath) {
 		return nil, nil, nil, errCIUploadInput
 	}
-	defer bundle.Close()
 	bundle.RegisterDecompressor(zipMethodBzip2, func(compressed io.Reader) io.ReadCloser {
 		return io.NopCloser(bzip2.NewReader(compressed))
 	})
@@ -55,7 +55,7 @@ func readCIArchive(archive string) ([]ciArchiveEntry, map[string]bool, []byte, e
 			return nil, nil, nil, errors.New("ZIPに不正なファイルパスがあります")
 		}
 		if len(entries) == maxFiles || file.UncompressedSize64 > maxFileBytes ||
-			file.UncompressedSize64 > maxTotalBytes-total {
+			file.UncompressedSize64 > ciMaxTotalBytes-total {
 			return nil, nil, nil, errors.New("publicarのファイル数または容量上限を超えています")
 		}
 		source, err := file.Open()
@@ -79,7 +79,7 @@ func readCIArchive(archive string) ([]ciArchiveEntry, map[string]bool, []byte, e
 		files = append(files, meta)
 		entries = append(entries, ciArchiveEntry{meta, content})
 	}
-	if !hasHTML {
+	if !merge && !hasHTML {
 		return nil, nil, nil, errors.New("HTMLの入口ファイルが必要です")
 	}
 
