@@ -1,6 +1,6 @@
 ---
 name: config-sync
-description: projects-core でClaude Projects の新しいプロジェクトを初期設定するとき、毎時の定期実行で設定リポジトリの main をプロジェクト指示に反映するとき、projects-core の利用をやめて元の指示に戻すとき、設定リポジトリの AGENTS.md を変える PR を出すときに呼ぶ。
+description: projects-core でClaude Projects の新しいプロジェクトを初期設定するとき、毎時の定期実行で設定リポジトリの main をプロジェクト指示に反映するとき、projects-core の利用をやめて元の指示に戻すとき、設定リポジトリの AGENTS.md・AGENTS.claude.md を変える PR を出すときに呼ぶ。
 ---
 
 # config-sync
@@ -24,9 +24,9 @@ usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-d
 
 そのプロジェクトの中のセッション（コーディネーターでもスレッドでもよい。設定リポジトリの `origin` から `main` を取得できる環境が必要）が行い、プロジェクト指示の置き換えだけはコーディネーターが行う。
 
-- 前提として、プロジェクトの Repositories に設定リポジトリ `<owner>/<name>` が入っていて、設定リポジトリの `main` に `<directory>/AGENTS.md`（空でもよい。例: `projects/example/AGENTS.md`、`projects/<project-group>/<project>/AGENTS.md`）があることを確認する（無ければ先に PR で `main` に置いてから進める。`init` はこのファイルが `main` に無いと失敗する）。
-- 置き換え前のプロジェクト指示の中身が設定リポジトリに無いときは、置き換えると消える。残したい中身があるときは、先に設定リポジトリの `AGENTS.md` に PR で入れて `main` に merge してから手順 3 以降を行う。
-- `init` は実行のたびに設定リポジトリの `origin` から `main` を取得してから `<directory>/AGENTS.md` を確かめる。そのため PR を merge した直後に続けて `init` してよい。
+- 前提として、プロジェクトの Repositories に設定リポジトリ `<owner>/<name>` が入っていて、設定リポジトリの `main` に `<directory>/AGENTS.md`（または `projects-core.json` で `schemaVersion: 2` を有効にしている場合は `<directory>/AGENTS.claude.md`。空でもよい。例: `projects/example/AGENTS.md`、`projects/<project-group>/<project>/AGENTS.md`）があることを確認する（無ければ先に PR で `main` に置いてから進める。`init` は対象ファイルが `main` に無いと失敗する）。
+- 置き換え前のプロジェクト指示の中身が設定リポジトリに無いときは、置き換えると消える。残したい中身があるときは、先に設定リポジトリの `AGENTS.md`（Claude Projects 専用ルールを分けるときは同じ階層の `AGENTS.claude.md`）に PR で入れて `main` に merge してから手順 3 以降を行う。
+- `init` は実行のたびに設定リポジトリの `origin` から `main` を取得してから `<directory>/AGENTS.md`（`schemaVersion: 2` では `<directory>/AGENTS.claude.md` も対象）を確認する。そのため PR を merge した直後に続けて `init` してよい。
 
 1. 利用者にプロジェクトのディレクトリ `<directory>` を確認する。`<directory>` は `projects/` で始まる設定リポジトリ内のディレクトリ（例: `projects/example`、`projects/<project-group>/<project>`）である。`projects/` で始まらないと `init` は使い方の行を出して終了コード 2 で止まる。
 2. 今のプロジェクト指示が空でなければ、その全文をそのままファイルに書き出す（例: `/tmp/current-instructions.md`）。
@@ -70,4 +70,4 @@ usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-d
 
 設定リポジトリに PR を出すスレッドが行う。
 
-- 指示（ルート、プロジェクトグループ、プロジェクトのディレクトリの `AGENTS.md`）を変える PR を出す前に、設定リポジトリの clone のルートで `projects-core instruction-size`（`origin` から `<owner>/<name>` を取れない環境では `--repo <owner>/<name>` を付ける）を実行し、全プロジェクトが 16,000 文字以下であることを確かめる。
+- 指示（ルート、プロジェクトグループ、プロジェクトのディレクトリの `AGENTS.md`・`AGENTS.claude.md`）や `projects-core.json` を変える PR を出す前に、設定リポジトリの clone のルートで `projects-core instruction-size`（`origin` から `<owner>/<name>` を取れない環境では `--repo <owner>/<name>` を付ける）と `projects-core check-config --strict` を実行し、全プロジェクトが 16,000 文字以下かつ設定構成に問題が無いことを確認する。
