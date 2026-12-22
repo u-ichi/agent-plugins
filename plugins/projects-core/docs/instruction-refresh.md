@@ -4,9 +4,11 @@
 
 この hook の役割は次の3つである。
 
-1. compact の後に、claude.ai のプロジェクト（Claude Projects）のプロジェクト指示の全文と、全文を読んだ plugin の Markdown の今の本文を戻す。compact の仕様によって要約の言い換えだけになる物（プロセスの再開が無くても compact のたびに起きる）を入れ直す。
-2. Claude Projects の会話中に、同期された plugin の Markdown が新しいバージョンになったら、`Skill` ツールで呼んだ skill の `SKILL.md`（`tool_response` に本文が入らない Claude Code の `isMeta: true` 配信を含む）と全文を読んだファイルの新しい本文を差し込む。プロジェクト指示の末尾の `原文: <owner>/<repo>@<SHA>` が変わったら、今のプロジェクト指示の全文を差し込む。今の本文が会話に入っていれば差し込みは不要になる。分割して差し込んでいる途中なら、残りの差し込みを打ち切る。
-3. プロセスの再開をはさんだ compact の後に Claude Code の不具合で付け直されない skill について、Skill ツールでの呼び直しを求める。
+1. compact の後に、claude.ai のプロジェクト（Claude Projects）の今のプロジェクト指示の全文と、使っている plugin の Markdown の今の本文を戻す。compact の仕様によって要約の言い換えだけになる物（プロセスの再開が無くても compact のたびに起きる）を入れ直す。`Skill` ツールで読み直せる `SKILL.md` と、前の compact より後に読んでいないファイルは、本文を戻さずに名前だけを知らせる。
+2. Claude Projects の会話中に、同期された plugin の Markdown が新しいバージョンになったら、`Skill` ツールで呼んだ skill の `SKILL.md`（`tool_response` に本文が入らない Claude Code の `isMeta: true` 配信を含む）と全文を読んだファイルの変わった行を差し込む。プロジェクト指示の末尾の `原文: <owner>/<repo>@<SHA>` が変わったときも、変わった行を差し込む。今の本文が会話に入っていれば差し込みは不要になる。分割して差し込んでいる途中なら、残りの差し込みを打ち切る。
+3. プロセスの再開をはさんだ compact の後に Claude Code の不具合で付け直されない skill のうち、今の作業で使うものを `Skill` ツールで呼び直すよう求める。
+
+差し込む文は会話の文脈の枠を使い、次の compact を早める。1つの会話の2回の compact を調べたところ、差し込んだ plugin の Markdown は約15万文字だった。2回目の compact の後には、`Skill` ツールで呼び直せる `SKILL.md` が約4万文字、前の compact より後に読んでいないファイルが約5万文字あった。そのため、今の作業に要る本文が会話から失われない範囲で、差し込む量を減らしている。
 
 Go のバイナリ `projects-core` のサブコマンド `hook instruction-refresh` として動く（実装は `go/internal/hooks/instructionrefresh/`）。hook は失敗しても会話を止めず、読めない物があれば何もしない。サブエージェントのイベントでは何もしない。
 
@@ -31,7 +33,7 @@ Claude Code の compact では PreCompact、要約の作成、SessionStart（`so
 `SessionStart`（`source` が `compact`）の hook は次の順にプロジェクト指示を取り出し、前置きを付けて `additionalContext` で出力する。いずれも取れなければ何もしない。
 
 1. 状態ファイルと同じフォルダの `<session_id>.sources.json` に `{"instructions": {"path": "<絶対パス>"}}` があれば、そのパスが指すファイルの今の全文を使う。このファイルはこの hook ではなくほかの hook が書く（会話の途中でプロジェクト指示を新しい本文に差し替える hook が、元のファイルを知らせるため）。読めないか空のときは次へ進む。
-2. transcript の最初の `user` の行にあるプロジェクト指示のブロックの中身を使う。
+2. transcript の最初の `user` の行にあるプロジェクト指示のブロックの中身を使う。中身の `原文:` のリポジトリが `/mnt/project-files/projects-core/current.md`（今の設定の全文。フォルダは環境変数 `PROJECTS_CORE_DIR` で変えられる）の `原文:` と同じなら、代わりに `current.md` の全文を使う。会話が始まった後に変わった指示を、古い本文に戻さないためである。
 3. transcript から取れないときは、`UserPromptSubmit` の hook が状態ファイルに保存した内容を使う。transcript のファイルが無い環境のために、`UserPromptSubmit` の hook は `prompt` に同じ形のブロックがあれば中身を状態ファイルに保存する（新しい物で上書きする）。
 
 transcript の `user` のテキストや `prompt` からプロジェクト指示のブロックとして数えるのは、テキストの先頭にある `<project-instructions nonce="...">`、または先頭の `<session-context nonce="...">` の中で行頭にある最初の `<project-instructions nonce="...">` から、同じ nonce の閉じタグ `</project-instructions nonce="...">` までの中身（タグと前後の空白を除く）だけである。nonce が違う閉じタグでは切らない。テキストのブロックごとに別々に読み、本文の途中に引用されたタグと、hook が差し込んだ文脈（`hook_additional_context`）の中のタグは数えない。
@@ -44,14 +46,23 @@ Claude Code は hook 1つの追加の文脈を UTF-16 の単位で 10,000 文字
 
 - `PostToolUse` の hook が全文を読んだ Markdown を状態ファイルに記録する。全文を読んだと数えるのは、`offset`・`limit` なしの `Read` ツールと、Bash の `cat` などで出力にファイルの全文がそのまま出た読み取りである。出力が切り詰められた物や一部だけの読み取りは数えない。
 - 対象は、実パスが `~/.claude/plugins` の下にある Markdown と、`Skill` ツールの結果の `Base directory for this skill:` の行が示すフォルダの下にある Markdown である。`Read` ツールや Bash の `cat` で全文を読んだ `SKILL.md` もほかの Markdown と同じ条件で記録する（`Skill` ツールでは呼べず、`SKILL.md` を `Read` で読む skill があるため）。`Skill` ツールで呼んだだけの skill の `SKILL.md` は2つ目の問題の対処で戻すため、記録しない。
-- `SessionStart`（`compact`）で、状態ファイルに記録した Markdown に加えて、transcript にある全文の読み取りも戻す対象にする。Bash のコマンド置換でパスを決めた `cat` でも、標準出力に Markdown の全文があれば対象に含める。
+- `SessionStart`（`compact`）で、状態ファイルに記録した Markdown に加えて、transcript にある全文の読み取りも戻す対象にする。Bash のコマンド置換でパスを決めた `cat` でも、標準出力に Markdown の全文があれば対象に含める。そのうち次の2つは本文を戻さず、次の `PreToolUse` で名前を1回だけ知らせ、今の作業で使うものだけを読み直すよう求める。
+  - 同期された plugin の `skills/<名前>/SKILL.md` で、`Skill` ツールで呼べる物（frontmatter に `disable-model-invocation: true` が無い物）。
+  - 前の compact の後にこの hook が戻し、それから一度も全文を読んでいない物。使い続けているファイルでも、戻した本文を会話の中で見ているだけなら読み直しが記録に残らないため、この2回目の compact では名前だけになる。
 - `PreToolUse` の hook が戻す対象から次の3つを除き、残りのファイルの今の本文を `additionalContext` で差し込む。1回に 9,000 UTF-16 単位まで差し込み、入らない分は次の tool の呼び出しで続ける。差し込みの途中でファイルの内容が変わったときは、今の本文の最初から差し込み直す。
   - 最後の `compact_boundary` の行の後に、`attachment.type` が `file` でそのパスの attachment があり、行がファイル全体を示していて（`startLine` が 1 で `numLines` が `totalLines` と同じ）、中身が今のファイルの本文と同じ物（Claude Code が今の全文を付け直した物）。パスだけの `compact_file_reference` や、一部だけの物、更新前の本文の物は付け直されていない物として扱い、今の本文を差し込む。付け直された本文の sha256 は状態ファイルに残す。
   - compact の後に同じ見方で全文を読み直した物。
   - Claude Code か `Skill` ツールで本文が戻った skill の `SKILL.md`（同じ本文が2回入らないようにするため）。最後の `compact_boundary` の行の後の `invoked_skills` の attachment で付け直された skill については `skills[].content` の1行目の `Base directory for this skill:` の行が示すフォルダの `SKILL.md` を、compact の後に `Skill` ツールで呼び直した skill についてはその `SKILL.md` を除く。
 - その `PreToolUse` の tool が戻す対象のファイルを `offset`・`limit` なしの `Read` で読むときは、`Read` の結果と差し込みで同じ本文が2回入らないようにそのファイルを差し込まない。`Read` の結果が全文なら `PostToolUse` で戻ったと数え、`Read` が止められたか一部だけのときは次の `PreToolUse` で差し込む。
 - transcript が読めないときは、戻す対象を全部差し込む。
+- 名前の知らせと差し込む本文を合わせて 10,000 文字を超えるときは、名前の知らせを次の tool の呼び出しに回す。
 - どの tool の呼び出しも止めない。hook は `additionalContext` で文脈を足すだけで、`permissionDecision` は返さない（ほかの hook が止める操作と重なって、どの tool も呼べなくなるのを避けるため）。
+
+#### 会話の途中で変わった本文
+
+会話にある本文の sha256 が今のファイルと違えば、変わった行だけを差し込む。`-` の行は消えた行、`+` の行は増えた行、`@@` の行は変わった場所の見出し、空白で始まる行は `+` の行の直前にある行である。空行だけの変化は差し込まない。
+
+plugin の前のバージョンのフォルダは更新のときに消えるため、会話に入った本文を状態ファイルのフォルダの `texts/<sha256>.md` に残して比べる。前の本文が無いときと、変わった行が今の全文の半分を超えるときは、今の全文を差し込む。
 
 Claude Projects の会話中に同じ skill を `Skill` ツールで呼び直したときは、その skill の差し込みを見送る。`PostToolUse` に本文が無いときは、続く hook で transcript の本文を確認するまで差し込みを保留する。本文を確認できない場合は8回で保留を終える。`isMeta: true` の本文にインラインコマンドの実行結果が含まれる場合は、展開された箇所を除いて配信元の `SKILL.md` と照合し、元ファイルの SHA-256 を記録する。
 
@@ -91,7 +102,7 @@ Claude Code の中のどの処理を直すべきかは外からは分からな�
 
 この処理はどの Claude Code でも使える。対象はすべての skill である。
 
-`PreToolUse` の hook が transcript を読み、最後の `compact_boundary` の行より前に `Skill` ツールで呼んだ skill のうち、次の両方を満たす物について、`Skill` ツールでの呼び直しか `SKILL.md` の `Read` を勧める。
+`PreToolUse` の hook が transcript を読み、最後の `compact_boundary` の行より前に `Skill` ツールで呼んだ skill のうち、次の両方を満たす物を知らせ、今の作業で使うものだけを `Skill` ツールで呼び直すか、`SKILL.md` を `Read` で読むよう勧める。
 
 - 境目の後の `invoked_skills` に無い
 - 境目の後に呼び直されてもいない
@@ -107,7 +118,7 @@ transcript のファイルが無いときは、`PostToolUse` で記録した `Sk
 - 最後の `ARGUMENTS: ...` の行は有っても無くてもよい。
 - `[... skill content truncated for compaction` で切られた本文は先頭部分で比べる。
 
-比べた結果が同じなら差し込まない（本文が二重に入ることはない）。違えば（呼んだ後に skill が更新された場合）、frontmatter を除き `${CLAUDE_SKILL_DIR}` を skill のフォルダで埋めた今の本文を1回差し込む。hook では Claude Code が付け直す本文を止められないため、Claude Code が付け直した更新前の本文も会話に残り、更新前の本文と今の本文の両方が会話に入る。差し込む見出しには「付け直された本文の代わりに、これに従ってください」と示す。
+比べた結果が同じなら差し込まない（本文が二重に入ることはない）。違えば（呼んだ後に skill が更新された場合）、frontmatter を除き `${CLAUDE_SKILL_DIR}` を skill のフォルダで埋めた今の本文と比べ、変わった行を1回差し込む。変わった行が今の本文の半分を超えるときと、付け直された本文が途中で切られているときは、今の本文か残りの部分を差し込む。hook では Claude Code が付け直す本文を止められないため、全文を差し込んだときは更新前の本文と今の本文の両方が会話に入る。その見出しには「付け直された本文の代わりに、これに従ってください」と示す。
 
 ただし、今の `SKILL.md` に `Skill` ツールの引数（`$ARGUMENTS`、`$ARGUMENTS[n]`、`$n`、`${NAME}`）が残っていて展開できないときは、本文を差し込まず、`Skill` ツールで呼び直して引数を展開するよう求める1行だけを出す。
 
@@ -166,7 +177,7 @@ Claude Code の更新後にこの不具合が残っているかは、会話の�
 
 ## 状態ファイルと hook
 
-状態ファイルは `<一時フォルダ>/instruction-refresh/<session_id>.json`（環境変数 `TMPDIR`・`TEMP`・`TMP`、`/tmp` などを順に見て最初に書き込めるフォルダ）に会話ごとに1つ置く。書き込みは `flock` で排他する。テスト用に限り、環境変数 `INSTRUCTION_REFRESH_STATE_DIR` で状態ファイルの置き場所を変えられる（利用者の設定ではない）。ほかの hook がプロジェクト指示の元のファイルを知らせる `<session_id>.sources.json` も同じフォルダに置く。
+状態ファイルは会話ごとの `<一時フォルダ>/instruction-refresh/<session_id>.json`（環境変数 `TMPDIR`・`TEMP`・`TMP`、`/tmp` などを順に見て最初に書き込めるフォルダ）である。Claude Projects の会話では、会話に入った本文も同じフォルダの `texts/` に、本人だけが読める権限で残す。書き込みは `flock` で排他する。テスト用に限り、環境変数 `INSTRUCTION_REFRESH_STATE_DIR` で状態ファイルの置き場所を変えられる（利用者の設定ではない）。ほかの hook がプロジェクト指示の元のファイルを知らせる `<session_id>.sources.json` も同じフォルダに置く。
 
 `SessionStart`（`compact`）の hook は状態ファイルに compact の記録（キー `compact`）を書く。
 

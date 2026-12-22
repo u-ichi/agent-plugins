@@ -229,7 +229,7 @@ func (env environment) markDelivered(s *state, path string, shown any, skillBody
 	}
 	version := ""
 	if ok && (skillBody == nil || skillMatches(*skillBody, text, path)) {
-		version = digest(text)
+		version = env.keep(text)
 	}
 	env.rememberDelivery(s, path, version, skillBody != nil)
 }
@@ -351,6 +351,7 @@ func (env environment) recordMarkdown(event object, s *state, tool string, args,
 		if !markdownPath(path, roots) {
 			return
 		}
+		env.countRead(s, path)
 		file := fields(result["file"])
 		if _, ok := integer(file["totalLines"]); ok && s.Compact != nil && filepath.Base(path) == "SKILL.md" {
 			addSkillRead(s, path)
@@ -367,6 +368,7 @@ func (env environment) recordMarkdown(event object, s *state, tool string, args,
 	command := stringValue(args["command"])
 	stdout, cat := bashOutput(result, command, cwd)
 	if markdownPath(cat, roots) {
+		env.countRead(s, cat)
 		if env.projects {
 			stdout = catContent(cat, stdout)
 		}
@@ -383,8 +385,17 @@ func (env environment) recordMarkdown(event object, s *state, tool string, args,
 		if path == cat {
 			shown = stdout
 		}
+		env.countRead(s, path)
 		env.markDelivered(s, path, shown, nil)
 	}
+}
+
+// countRead keeps a file among those that the next compact restores.
+func (env environment) countRead(s *state, path string) {
+	id := env.identity(path)
+	same := func(other string) bool { return env.identity(other) == id }
+	s.Unread = slices.DeleteFunc(s.Unread, same)
+	s.NotRestored = slices.DeleteFunc(s.NotRestored, same)
 }
 
 func addSkillRead(s *state, path string) {

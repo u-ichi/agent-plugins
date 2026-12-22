@@ -337,30 +337,43 @@ func failed(result object) bool {
 	return truth(result["is_error"]) || truth(result["isError"]) || result["success"] == false
 }
 
-func (env environment) transcriptReads(event object, roots map[string]bool, afterBoundary bool, observed *indexed[observedRead]) []string {
+// window is a part of the transcript between two compacts.
+type window int
+
+const (
+	currentWindow    window = iota // since the last compact, or since the start
+	afterCompact                   // since the last compact, nothing without one
+	summarizedWindow               // what the compact that just ran has summarized
+)
+
+func (env environment) transcriptReads(event object, roots map[string]bool, part window, observed *indexed[observedRead]) []string {
 	calls := make(map[string]toolCall)
 	manifests := make(manifests)
-	var recent []string
+	var recent, summarized []string
+	used := false // the window has a tool call
 	recordRead := func(path string, shown any) {
 		id := env.identity(path)
 		if observed != nil {
 			if text, ok := shown.(string); ok {
-				observed.set(id, observedRead{path, digest(text)})
+				observed.set(id, observedRead{path, env.keep(text)})
 			}
 			return
 		}
-		if !afterBoundary {
+		if part != afterCompact {
 			path = currentMarkdown(id, path, manifests)
 		}
 		recent = append(recent, path)
 	}
-	compacted := !afterBoundary
+	compacted := part != afterCompact
 	transcriptEntries(event, func(row object) bool {
-		if (afterBoundary || observed != nil) && boundary(row) {
+		if boundary(row) {
 			if observed != nil {
 				*observed = indexed[observedRead]{}
 			}
 			clear(calls)
+			if used {
+				summarized, used = recent, false
+			}
 			recent = nil
 			compacted = true
 		}
@@ -371,6 +384,7 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 		if row["type"] == "assistant" {
 			for _, call := range toolUses(row) {
 				name, id := stringValue(call["name"]), stringValue(call["id"])
+				used = true
 				if id != "" && (name == "Read" || name == "Bash") {
 					calls[id] = toolCall{name, fields(call["input"]), cwd}
 				}
@@ -415,7 +429,7 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 				}
 				continue
 			}
-			if afterBoundary {
+			if part == afterCompact {
 				continue
 			}
 			for _, matched := range recordBash(command, stdout, "", call.cwd, roots, false) {
@@ -428,6 +442,10 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 		}
 		return true
 	}, `"Read"`, `"Bash"`, `"tool_result"`, `"compact_boundary"`)
+	if part == summarizedWindow && !used {
+		// The compact has already written its boundary.
+		return summarized
+	}
 	return recent
 }
 

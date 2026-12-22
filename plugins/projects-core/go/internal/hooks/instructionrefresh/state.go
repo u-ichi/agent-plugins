@@ -187,6 +187,9 @@ type state struct {
 	SourceCursor        *progress         `json:"source_cursor,omitempty"`
 	MarkdownCursor      *progress         `json:"markdown_cursor,omitempty"`
 	SourceRevision      *string           `json:"source_revision,omitempty"`
+	SourceVersion       string            `json:"source_version,omitempty"` // the instructions in the conversation
+	Unread              []string          `json:"unread,omitempty"`         // restored by the last compact and not read since
+	NotRestored         []string          `json:"not_restored,omitempty"`   // to be named once after the compact
 	RecoveredReads      bool              `json:"recovered_reads,omitempty"`
 	SkillTranscriptRows *int              `json:"skill_transcript_rows,omitempty"`
 	PendingSkills       []pendingSkill    `json:"pending_skills,omitempty"`

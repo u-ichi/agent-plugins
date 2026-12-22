@@ -474,12 +474,82 @@ class HookTests(unittest.TestCase):
 
     def test_read_with_limit_or_offset_injects_its_pending_markdown(self):
         path = self.write(self.plugins / "guide.md", "first line\nsecond line")
-        self.post_read(path)
         for option in ("limit", "offset"):
             with self.subTest(option=option):
+                self.post_read(path)
                 self.compact()
                 context = self.pre("Read", tool_input={"file_path": str(path), option: 1})["additionalContext"]
                 self.assertIn("first line\nsecond line", context)
+
+    def test_compact_names_what_was_not_read_since_the_previous_compact(self):
+        kept = self.write(self.plugins / "plugin/kept.md", "kept text")
+        unused = self.write(self.plugins / "plugin/unused.md", "unused text")
+        for path in (kept, unused):
+            self.post_read(path)
+        self.compact()
+        context = self.pre()["additionalContext"]
+        for text in ("kept text", "unused text"):
+            self.assertIn(text, context)
+
+        self.post_read(kept)
+        self.compact()
+        context = self.pre()["additionalContext"]
+        self.assertIn("kept text", context)
+        self.assertIn("unused.md", context)
+        self.assertIn(str(unused.parent), context)
+        self.assertNotIn("unused text", context)
+        self.assertIsNone(self.pre())
+
+        self.post_read(unused)
+        self.compact()
+        context = self.pre()["additionalContext"]
+        self.assertIn("unused text", context)
+        self.assertNotIn("kept text", context)
+
+    def test_compact_names_skills_that_the_skill_tool_can_load(self):
+        account = self.plugins / "synced/account"
+        self.write(account / "manifest.json", json.dumps({"plugins": [{"name": "example"}]}))
+        for name, frontmatter in (("prune", "name: prune"), ("private", "name: private\ndisable-model-invocation: true")):
+            self.post_read(self.write(account / f"example/skills/{name}/SKILL.md",
+                                      f"---\n{frontmatter}\n---\n{name} body"))
+        self.compact()
+        context = self.pre()["additionalContext"]
+        self.assertIn("private body", context)
+        self.assertIn(f"{account / 'example/skills/prune'}", context)
+        self.assertNotIn("prune body", context)
+        self.assertIsNone(self.pre())
+
+    def test_compact_does_not_name_what_claude_code_attached(self):
+        account = self.plugins / "synced/account"
+        self.write(account / "manifest.json", json.dumps({"plugins": [{"name": "example"}]}))
+        attached_skill = self.write(account / "example/skills/prune/SKILL.md", "prune body")
+        attached_file = self.write(account / "example/skills/graft/SKILL.md", "graft body")
+        for path in (attached_skill, attached_file):
+            self.post_read(path)
+        self.compact()
+        self.write_transcript(
+            BOUNDARY,
+            attachment("invoked_skills", skills=[{
+                "name": "example:prune", "content": f"Base directory for this skill: {attached_skill.parent}\nprune body"}]),
+            attachment("file", filename=str(attached_file), content={"file": {
+                "startLine": 1, "numLines": 1, "totalLines": 1, "content": "graft body"}}))
+        self.assertIsNone(self.pre())
+
+    def test_notice_waits_until_the_context_has_room(self):
+        account = self.plugins / "synced/account"
+        self.write(account / "manifest.json", json.dumps({"plugins": [{"name": "example"}]}))
+        guide = self.write(account / "example/guide.md", "庭" * 8700)
+        skills = [self.write(account / f"example/skills/{'long-name-' * 6}{number}/SKILL.md", "skill body")
+                  for number in range(20)]
+        for path in (guide, *skills):
+            self.post_read(path)
+        self.compact()
+        first, second = (self.pre()["additionalContext"] for _ in range(2))
+        self.assertTrue(first.endswith("庭" * 8700))
+        self.assertLessEqual(len(first.encode("utf-16-le")) // 2, 10000)
+        for path in skills:
+            self.assertIn(path.parent.name, second)
+        self.assertIsNone(self.pre())
 
     def test_bash_counts_full_output_and_named_duplicates(self):
         original = "whole Markdown line from Bash\n" * 14
@@ -597,6 +667,64 @@ class HookTests(unittest.TestCase):
         self.write(self.home / "core/current.md", new)
         self.assertTrue(self.pre()["additionalContext"].endswith(new))
         self.assertIsNone(self.pre())
+
+    def test_live_updates_give_only_the_changed_lines(self):
+        self.env["CLAUDE_CODE_PROJECTS_SESSION"] = "1"
+        account = self.plugins / "synced/account"
+        relative = "references/guide.md"
+        lines = ["# 手順", *(f"- 手順の{number}番目の行" for number in range(40))]
+
+        def edition(*changes):
+            return "\n".join([*lines, *changes]) + "\n"
+
+        for generation, body in ((1, edition("- 最後は庭")), (2, edition("- 最後は畑")), (3, edition("- 最後は畑", "- 片付け"))):
+            folder = "garden" if generation == 1 else f"garden~g{generation}"
+            path = self.write(account / folder / relative, body)
+            self.write(account / "manifest.json", json.dumps({"plugins": [
+                {"name": "garden", "version": str(generation), "generation": generation}]}))
+            if generation == 1:
+                self.assertIsNone(self.post_read(path))
+                continue
+            context = self.submit("continue")["additionalContext"]
+            self.assertIn(str(path), context)
+            self.assertNotIn("手順の3番目の行", context)
+            self.assertTrue(context.endswith({
+                2: "@@ # 手順\n-- 最後は庭\n+- 最後は畑\n",
+                3: "@@ # 手順\n - 最後は畑\n+- 片付け\n",
+            }[generation]), context)
+            self.assertIsNone(self.pre())
+
+    def test_instructions_in_use_are_restored_and_updated_by_line(self):
+        self.env["CLAUDE_CODE_PROJECTS_SESSION"] = "1"
+        self.env["PROJECTS_CORE_DIR"] = str(self.home / "core")
+        rules = "".join(f"- 規則{number}\n" for number in range(40))
+
+        def edition(last, revision):
+            return f"## 規則\n\n{rules}- {last}\n\n原文: example-org/settings@{revision}（AGENTS.md）\n"
+
+        first = "Instructions of this project:\n" + "".join(
+            f"    {line}\n" for line in edition("庭", "abcdef1").splitlines())
+        rows = [user(f'<session-context nonce="aB12">\n{instruction_block(first)}\n</session-context nonce="aB12">')]
+        self.write_transcript(*rows)
+        current = self.write(self.home / "core/current.md", edition("畑", "abcdef2"))
+        context = self.pre()["additionalContext"]
+        self.assertTrue(context.endswith("@@ ## 規則\n-- 庭\n+- 畑\n"), context)
+        self.assertIsNone(self.pre())
+
+        self.write(current, edition("畑", "abcdef3"))
+        self.assertIsNone(self.pre())
+
+        rows.append(BOUNDARY)
+        self.write_transcript(*rows)
+        [restored, _] = self.compact()
+        self.assertTrue(restored["additionalContext"].endswith(
+            "Instructions of this project:\n\n" + edition("畑", "abcdef3").strip()), restored)
+        self.assertIsNone(self.pre())
+
+        self.write(current, edition("別の組織の規則", "abcdef4").replace("example-org", "other-org"))
+        self.write_transcript(*rows, BOUNDARY)
+        [restored, _] = self.compact()
+        self.assertIn("- 庭\n", restored["additionalContext"])
 
     def test_synced_markdown_uses_current_manifest_generation_after_compact(self):
         account = self.plugins / "synced/account"

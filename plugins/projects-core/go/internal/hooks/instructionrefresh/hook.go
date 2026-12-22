@@ -86,6 +86,18 @@ var projectInstructions = regexp.MustCompile(`^<project-instructions nonce="([0-
 var sessionContext = regexp.MustCompile(`^<session-context nonce="([0-9a-fA-F]+)">`)
 var instructionsStart = regexp.MustCompile(`(?m)^<project-instructions nonce="[0-9a-fA-F]+"`)
 
+// indented matches the instructions that Claude Projects indents under its own line.
+var indented = regexp.MustCompile(`\A([^\n]*\S[^\n]*)\n((?:(?:    [^\n]*|[ \t]*)(?:\n|\z))+)\z`)
+var indent = regexp.MustCompile(`(?m)^    `)
+
+// platformLine separates the line above indented instructions from the instructions.
+func platformLine(text string) (line, instructions string) {
+	if parts := indented.FindStringSubmatch(text); parts != nil {
+		return parts[1], strip(indent.ReplaceAllString(parts[2], ""))
+	}
+	return "", text
+}
+
 func extractInstructions(text string) *string {
 	if wrapper := sessionContext.FindStringSubmatchIndex(text); wrapper != nil {
 		nonce := text[wrapper[2]:wrapper[3]]
@@ -160,7 +172,7 @@ func (env environment) restoreInstructions(event object, part int) string {
 	}
 	text, source := registeredSource(env.stateFile())
 	if text == nil {
-		text = firstInstructions(event)
+		text = env.currentInstructions(firstInstructions(event))
 	}
 	if part == 1 {
 		restored, _ := editState(env.stateFile(), func(s *state) *string {
@@ -190,6 +202,24 @@ func (env environment) restoreInstructions(event object, part int) string {
 		return parts[part-1]
 	}
 	return ""
+}
+
+// currentInstructions replaces the instructions that the conversation started
+// with by the ones from the same repository that are in use now.
+func (env environment) currentInstructions(first *string) *string {
+	if !env.projects || first == nil {
+		return first
+	}
+	line, instructions := platformLine(*first)
+	repository, _, managed := strings.Cut(sourceRevision(instructions), "@")
+	current, _ := env.projectSource()
+	if used, _, _ := strings.Cut(sourceRevision(current), "@"); managed && used == repository {
+		instructions = strip(current)
+	}
+	if line != "" {
+		instructions = line + "\n\n" + instructions
+	}
+	return &instructions
 }
 
 func instructionParts(text string) []string {
@@ -243,23 +273,37 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 	for _, path := range s.Files.keys {
 		files.set(env.identity(path), path)
 	}
-	for _, path := range env.transcriptReads(event, roots, false, nil) {
+	read := make(map[identity]bool)
+	for _, path := range env.transcriptReads(event, roots, summarizedWindow, nil) {
 		files.set(env.identity(path), path)
+		read[env.identity(path)] = true
+	}
+	unread := make(map[identity]bool)
+	for _, path := range s.Unread {
+		unread[env.identity(path)] = !read[env.identity(path)]
 	}
 	var sourceID identity
 	if source != nil {
 		sourceID = env.identity(realPath(*source, ""))
 	}
 	s.Files = new(ledger)
+	s.Unread, s.NotRestored = nil, nil
+	restored := make(map[identity]bool)
 	for _, id := range files.keys {
-		if id != sourceID {
-			s.Files.set(files.values[id], nil)
+		path := files.values[id]
+		switch {
+		case id == sourceID:
+		case unread[id] || env.callableSkill(id, path):
+			s.NotRestored = append(s.NotRestored, path)
+		default:
+			s.Files.set(path, nil)
+			s.Unread = append(s.Unread, path)
+			restored[id] = true
 		}
 	}
 	skills := make(map[string]bool)
 	for base := range bases {
-		path := filepath.Join(base, "SKILL.md")
-		if _, exists := files.values[env.identity(path)]; !exists {
+		if path := filepath.Join(base, "SKILL.md"); !restored[env.identity(path)] {
 			skills[path] = true
 		}
 	}
@@ -291,6 +335,8 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 	}
 	if revision := sourceRevision(body); revision != "" {
 		s.SourceRevision = &revision
+		_, instructions := platformLine(body)
+		s.SourceVersion = env.keep(instructions)
 	}
 	var epoch [16]byte
 	rand.Read(epoch[:])

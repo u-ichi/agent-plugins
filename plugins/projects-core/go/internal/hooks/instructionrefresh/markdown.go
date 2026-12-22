@@ -12,6 +12,10 @@ import (
 )
 
 const limit = 9000
+
+// Claude Code cuts the additional context of one hook here.
+const contextLimit = 10000
+
 const chunkLines = 180
 
 type environment struct {
