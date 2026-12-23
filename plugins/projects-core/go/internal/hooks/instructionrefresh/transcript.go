@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -16,8 +17,14 @@ import (
 type transcript struct {
 	before, after ledger
 	attached      map[string]bool
-	files         map[identity]map[string]bool
+	files         indexed[observedRead]
+	previousFiles map[identity]bool
+	reads         epochReads
 	skills        ledger
+	skillNames    map[string]string
+	instructions  string
+	notices       []string
+	compacted     bool
 }
 
 func transcriptEntries(event object, visit func(object) bool, markers ...string) error {
@@ -89,30 +96,86 @@ func boundary(row object) bool {
 	return row["type"] == "system" && row["subtype"] == "compact_boundary"
 }
 
-func restoredInTranscript(event object, line, source string) bool {
-	parts := instructionParts(withPlatformLine(line, source))
-	next := -1
-	transcriptEntries(event, func(row object) bool {
-		if boundary(row) {
-			next = 0
-		}
-		a := fields(row["attachment"])
-		if a["type"] == "hook_additional_context" {
-			for _, item := range array(a["content"]) {
-				if next >= 0 && next < len(parts) && item == parts[next] {
-					next++
-				}
-			}
-		}
-		return true
-	}, `"compact_boundary"`, `"hook_additional_context"`)
-	return next > 0 && next == len(parts)
+const instructionUpdate = "プロジェクト指示が更新されたので、hook が今の全文を差し込みます"
+
+var deliveredHeader = regexp.MustCompile(`(?:\A|\n\n)(` + instructionUpdate + `|hook が (?:plugin の現在の Markdown |skill の現在の本文|plugin「[^\n]+?」の現在のバージョン [^\n]+? の Markdown )を差し込みます)（([0-9]+)/([0-9]+)、(/[^\n]+?)）。[^\n]*\n\n`)
+var deliveredNotice = regexp.MustCompile(`(?:\A|\n\n)(?:会話が compact された後[^\n]+|plugin「[^\n]+)Skill ツールで呼び直すか、(/[^\n]+/SKILL\.md) を Read してください。`)
+
+type deliveredParts struct {
+	next, total int
+	body        strings.Builder
 }
 
-func (env environment) scanTranscript(event object) *transcript {
-	t := transcript{attached: make(map[string]bool), files: make(map[identity]map[string]bool)}
-	compacted := false
+func (env environment) collectHook(t *transcript, parts map[string]*deliveredParts, text string) {
+	if body, ok := strings.CutPrefix(text, intro); ok {
+		t.instructions = body
+		return
+	}
+	if body, ok := strings.CutPrefix(text, continuation); ok && t.instructions != "" {
+		t.instructions += body
+		return
+	}
+	if names, ok := strings.CutPrefix(text, "会話が compact された後、前に呼んだ skill「"); ok {
+		if list, _, ok := strings.Cut(names, "」が付け直されていません。"); ok {
+			t.notices = append(t.notices, strings.Split(list, "、")...)
+		}
+	}
+	for _, match := range deliveredNotice.FindAllStringSubmatch(text, -1) {
+		path := realPath(match[1], "")
+		if beneath(path, env.syncedRoot) && !inPluginTrash(path) {
+			read := observedRead{path: path, version: notifiedPrefix}
+			if raw, ok := readText(path); ok {
+				read = observedMarkdown(path, raw)
+				read.version = notifiedPrefix + read.version
+			}
+			t.files.set(env.identity(path), read)
+		}
+		text = strings.Replace(text, match[0], "", 1)
+	}
+	headers := deliveredHeader.FindAllStringSubmatchIndex(text, -1)
+	for i, h := range headers {
+		index, _ := strconv.Atoi(text[h[4]:h[5]])
+		total, _ := strconv.Atoi(text[h[6]:h[7]])
+		path := text[h[8]:h[9]]
+		if index == 1 {
+			parts[path] = &deliveredParts{next: 1, total: total}
+		}
+		p := parts[path]
+		if p == nil || index != p.next || total != p.total {
+			continue
+		}
+		end := len(text)
+		if i+1 < len(headers) {
+			end = headers[i+1][0]
+		}
+		p.body.WriteString(text[h[1]:end])
+		p.next++
+		if index != total {
+			continue
+		}
+		delete(parts, path)
+		if text[h[2]:h[3]] == instructionUpdate {
+			t.instructions = p.body.String()
+		} else if markdownPath(path, map[string]bool{env.syncedRoot: true}) {
+			t.files.set(env.identity(path), observedMarkdown(path, p.body.String()))
+		}
+	}
+}
+
+func (env environment) scanTranscript(event object, recoverReads bool) *transcript {
+	t := transcript{attached: make(map[string]bool), skillNames: make(map[string]string)}
+	parts := make(map[string]*deliveredParts)
+	files := make(map[identity]bool)
+	markers := []string{`"compact_boundary"`, `"Skill"`, `"attachment"`}
+	var read func(object) bool
+	if recoverReads {
+		read = env.readVisitor(event, map[string]bool{env.syncedRoot: true}, false, &t.reads, &t.files)
+		markers = append(markers, `"Read"`, `"Bash"`, `"tool_result"`)
+	}
 	err := transcriptEntries(event, func(row object) bool {
+		if read != nil {
+			read(row)
+		}
 		switch {
 		case boundary(row):
 			nextBefore := ledger{}
@@ -125,30 +188,47 @@ func (env environment) scanTranscript(event object) *transcript {
 			t.before = nextBefore
 			t.after = ledger{}
 			clear(t.attached)
-			clear(t.files)
+			t.previousFiles, files = files, make(map[identity]bool)
+			t.files = indexed[observedRead]{}
+			t.instructions = ""
+			t.notices = nil
+			clear(parts)
+			clear(t.skillNames)
 			t.skills = ledger{}
-			compacted = true
+			t.compacted = true
 		case row["type"] == "assistant":
 			for _, call := range toolUses(row) {
 				if name := stringValue(fields(call["input"])["skill"]); call["name"] == "Skill" && name != "" {
 					t.after.set(name, nil)
 				}
 			}
-		case row["type"] == "attachment" && compacted:
+		case row["type"] == "attachment":
 			a := fields(row["attachment"])
 			cwd := rowCWD(row, event)
+			if recoverReads && a["type"] == "hook_additional_context" {
+				for _, item := range array(a["content"]) {
+					env.collectHook(&t, parts, stringValue(item))
+				}
+			}
+			if !t.compacted {
+				return true
+			}
 			switch a["type"] {
 			case "invoked_skills":
 				for _, item := range array(a["skills"]) {
 					skill := fields(item)
-					if name, ok := skill["name"].(string); ok {
-						t.attached[name] = true
-					}
+					name := stringValue(skill["name"])
 					if content, ok := skill["content"].(string); ok {
 						line, body, _ := strings.Cut(content, "\n")
 						for _, base := range skillBases(line, cwd) {
-							t.skills.set(filepath.Join(base, "SKILL.md"), body)
+							path := filepath.Join(base, "SKILL.md")
+							name = env.qualifiedSkill(name, path)
+							t.skills.set(path, body)
+							t.skillNames[path] = name
 						}
+					}
+					if name != "" {
+						t.attached[name] = true
 					}
 				}
 			case "file":
@@ -162,18 +242,16 @@ func (env environment) scanTranscript(event object) *transcript {
 				count, countOK := numberValue(file["numLines"])
 				start, startOK := numberValue(file["startLine"])
 				content, hasContent := file["content"].(string)
-				if path != "" && startOK && start == 1 && hasTotal && countOK && count == float64(total) &&
+				if path != "" && !inPluginTrash(path) && startOK && start == 1 && hasTotal && countOK && count == float64(total) &&
 					!truth(file["truncatedByTokenCap"]) && hasContent {
 					id := env.identity(path)
-					if t.files[id] == nil {
-						t.files[id] = make(map[string]bool)
-					}
-					t.files[id][content] = true
+					files[id] = true
+					t.files.set(id, observedMarkdown(path, content))
 				}
 			}
 		}
 		return true
-	}, `"compact_boundary"`, `"Skill"`, `"attachment"`)
+	}, markers...)
 	if err != nil {
 		return nil
 	}
@@ -353,6 +431,14 @@ type observedRead struct {
 	rendered string
 }
 
+func observedMarkdown(path, text string) observedRead {
+	read := observedRead{path: path, version: digest(text)}
+	if filepath.Base(path) == "SKILL.md" {
+		read.rendered = renderSkill(text, path)
+	}
+	return read
+}
+
 type toolCall struct {
 	name string
 	args object
@@ -368,21 +454,22 @@ type epochReads struct {
 	previous, recent []string
 }
 
-func (env environment) transcriptReads(event object, roots map[string]bool, afterBoundary bool, observed *indexed[observedRead]) epochReads {
+func (env environment) transcriptReads(event object, roots map[string]bool, afterBoundary bool) epochReads {
+	var reads epochReads
+	transcriptEntries(event, env.readVisitor(event, roots, afterBoundary, &reads, nil),
+		`"Read"`, `"Bash"`, `"tool_result"`, `"compact_boundary"`)
+	return reads
+}
+
+func (env environment) readVisitor(event object, roots map[string]bool, afterBoundary bool, reads *epochReads, observed *indexed[observedRead]) func(object) bool {
 	calls := make(map[string]toolCall)
 	manifests := make(manifests)
-	var reads epochReads
 	recordRead := func(path string, shown any) {
 		id := env.identity(path)
 		if observed != nil {
 			if text, ok := shown.(string); ok {
-				read := observedRead{path: path, version: digest(text)}
-				if filepath.Base(path) == "SKILL.md" {
-					read.rendered = renderSkill(text, path)
-				}
-				observed.set(id, read)
+				observed.set(id, observedMarkdown(path, text))
 			}
-			return
 		}
 		if !afterBoundary {
 			path = currentMarkdown(id, path, manifests)
@@ -390,14 +477,11 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 		reads.recent = append(reads.recent, path)
 	}
 	compacted := !afterBoundary
-	transcriptEntries(event, func(row object) bool {
+	return func(row object) bool {
 		if boundary(row) {
 			reads.compacted = true
-			if !afterBoundary && observed == nil {
+			if !afterBoundary {
 				reads.previous = reads.recent
-			}
-			if observed != nil {
-				*observed = indexed[observedRead]{}
 			}
 			clear(calls)
 			reads.recent = nil
@@ -458,9 +542,9 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 				continue
 			}
 			matches := recordBash(command, stdout, "", call.cwd, roots, false)
-			if len(matches) == 0 && observed == nil && utf8.RuneCountInString(strings.TrimRight(stdout, "\n")) >= 200 {
+			if len(matches) == 0 && utf8.RuneCountInString(strings.TrimRight(stdout, "\n")) >= 200 {
 				if path := env.substitutedCat(command, manifests); path != "" {
-					recordRead(path, nil)
+					recordRead(path, catContent(path, stdout))
 				}
 			}
 			for _, matched := range matches {
@@ -472,11 +556,10 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 			}
 		}
 		return true
-	}, `"Read"`, `"Bash"`, `"tool_result"`, `"compact_boundary"`)
-	return reads
+	}
 }
 
-var latestCat = regexp.MustCompile(`^\s*cat\s+"?\$\(ls\s+-[td]+\s+(\S+)\s*\|\s*head\s+-(?:n\s*)?1\)"?\s*$`)
+var latestCat = regexp.MustCompile(`^\s*cat\s+"?\$\(ls\s+-[td]+\s+(\S+)(?:\s+2>/dev/null)?\s*\|\s*head\s+-(?:n\s*)?1\)"?\s*$`)
 
 func (env environment) substitutedCat(command string, manifests manifests) string {
 	match := latestCat.FindStringSubmatch(command)

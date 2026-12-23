@@ -308,7 +308,7 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 	roots := maps.Clone(bases)
 	roots[env.pluginRoot] = true
 
-	reads := env.transcriptReads(event, roots, false, nil)
+	reads := env.transcriptReads(event, roots, false)
 	var files indexed[string]
 	active := s.Files.keys
 	repeated := s.Compact != nil || reads.compacted
@@ -321,6 +321,7 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 		}
 	}
 	s.EpochReads = nil
+	s.RecoveredReads = false
 	var sourceID identity
 	if source != nil {
 		sourceID = env.identity(realPath(*source, ""))
@@ -350,7 +351,7 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 			skills[path] = true
 		}
 	}
-	if t := env.scanTranscript(event); t != nil {
+	if t := env.scanTranscript(event, false); t != nil {
 		for _, path := range t.skills.keys {
 			if _, exists := files.values[env.identity(path)]; !exists {
 				skills[path] = true

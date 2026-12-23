@@ -21,7 +21,7 @@ Claude Code：
 
 claude.ai（Claude のプロジェクトとクラウドセッション）：https://claude.ai/customize/plugins の Add > Add marketplace で `u-ichi/agent-plugins` を追加し、使う plugin を選んで有効にする。
 
-Agent Plugins に対応したツール：`plugins/<名前>/` が plugin のフォルダ（直下に `plugin.json` と `skills/` がある）。追加手順は各ツールの説明に従う。
+Agent Plugins に対応したツール：`plugins/<名前>/` が plugin のフォルダである。Claude Projects 用の projects-core には Agent Plugins の `plugin.json` が無い。追加手順は各ツールの説明に従う。
 
 skill だけを使うとき：`plugins/<名前>/skills/<skill>/` を、使うツールの skill 用フォルダにコピーする。
 
@@ -29,7 +29,7 @@ skill だけを使うとき：`plugins/<名前>/skills/<skill>/` を、使うツ
 
 ```
 .claude-plugin/marketplace.json            Claude Code の marketplace
-plugins/<名前>/plugin.json                 Agent Plugins の manifest
+plugins/<名前>/plugin.json                 Agent Plugins の manifest（projects-core を除く）
 plugins/<名前>/.claude-plugin/plugin.json  Claude Code の manifest
 plugins/<名前>/skills/<skill>/SKILL.md     両方が参照する skill
 plugins/<名前>/README.md                   plugin の説明（仕組みと出力例）

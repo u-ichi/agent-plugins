@@ -47,15 +47,20 @@ Claude Code は hook 1つの追加の文脈を UTF-16 の単位で 10,000 文字
 - `PostToolUse` の hook が全文を読んだ Markdown を状態ファイルに記録する。全文を読んだと数えるのは、`offset`・`limit` なしの `Read` ツールと、Bash の `cat` などで出力にファイルの全文がそのまま出た読み取りである。出力が切り詰められた物や一部だけの読み取りは数えない。
 - 対象は、実パスが `~/.claude/plugins` の下にある Markdown と、`Skill` ツールの結果の `Base directory for this skill:` の行が示すフォルダの下にある Markdown である。`Read` ツールや Bash の `cat` で全文を読んだ `SKILL.md` もほかの Markdown と同じ条件で記録する（`Skill` ツールでは呼べず、`SKILL.md` を `Read` で読む skill があるため）。`Skill` ツールで呼んだだけの skill の `SKILL.md` は2つ目の問題の対処で戻すため、記録しない。
 - `~/.claude/plugins/.trash/` の下は記録しない。以前の状態ファイルにパスが残っていても復元や更新の対象にしない。同期で plugin が更新されたときは `manifest.json` から現在のフォルダを調べ、同じ plugin の同じ相対パスにある Markdown を現在のパスと本文で1回だけ扱う。
-- `SessionStart` は状態ファイルと transcript から全文を読んだ Markdown を探す。Bash のコマンド置換でパスを決めた `cat` では標準出力とファイルの全文を照合する。古いフォルダが `.trash` に移り、状態ファイルも無い場合は、`ls -td` と `head -1` で選んだ plugin の名前と相対パスをコマンドから取り出せれば、`manifest.json` で現在のファイルを探す。
-- Claude Code は `SessionStart` の後に `compact_boundary` を書く。2回目以降の `SessionStart` では最後の `compact_boundary` 以降に読んだ Markdown だけを戻す。transcript が無ければ状態ファイルの記録を使う。前回戻した Markdown を直前の区間で読まなかったときは、`PreToolUse` でパスを1回だけ知らせる。`Skill` で呼び直せる `SKILL.md` はこの案内に含めない。
-- `PreToolUse` の hook が戻す対象から次の3つを除き、さらに `Skill` ツールで呼び直せる skill（plugin の `skills/<名前>/SKILL.md` で YAML frontmatter に `name` または `description` があり `disable-model-invocation: true` でないもの）については全文の代わりに呼び直しを案内する1行だけを出し、残りのファイルの今の本文を `additionalContext` で差し込む。本文と案内と区切りを合わせて1回に 9,000 UTF-16 単位までとし、入らない分は次の tool の呼び出しで続ける。差し込みの途中でファイルの内容が変わったときは、今の本文の最初から差し込み直す。
+- `SessionStart` は状態ファイルと transcript から全文を読んだ Markdown を探す。Bash のコマンド置換でパスを決めた `cat` では標準出力とファイルの全文を照合する。古いフォルダが `.trash` に移り、状態ファイルも無い場合は、`ls -td` と `head -1` で選んだ plugin の名前と相対パスをコマンドから取り出せれば、`manifest.json` で現在のファイルを探す。`ls` に `2>/dev/null` が付いていても同じように扱う。会話の途中の更新でも標準出力を現在の本文と比べる。
+- Claude Code は `SessionStart` の後に `compact_boundary` を書く。2回目以降の `SessionStart` では最後の `compact_boundary` 以降に読んだ Markdown だけを戻す。transcript が無ければ状態ファイルの記録を使う。前回戻した Markdown を直前の区間で読まなかったときは、`PreToolUse` でパスを1回だけ知らせる。`Skill` で呼び直せる `SKILL.md` は、前回 `file` として全文が付け直され、今回は本文も呼び直しの案内も無いときに読み直しを案内する。
+- `disable-model-invocation: true` の skill は `Skill` ツールで呼び直せない。それ以外で、会話中に `Skill` で呼んだか `invoked_skills` で付け直された skill は呼び直せるものとして扱う。plugin の `skills/<名前>/SKILL.md` の YAML frontmatter に `name` または `description` がある場合も同じように扱う。
+- `PreToolUse` の hook は次のファイルを除き、読んだ Markdown の今の本文を `additionalContext` に差し込む。呼び直せる skill には全文の代わりに呼び直しを案内する。本文と案内と区切りを合わせて1回に 9,000 UTF-16 単位までとし、入らない分は次の tool の呼び出しで続ける。差し込みの途中でファイルの内容が変わったときは、今の本文の最初から差し込み直す。
   - 最後の `compact_boundary` の行の後に、`attachment.type` が `file` でそのパスの attachment があり、行がファイル全体を示していて（`startLine` が 1 で `numLines` が `totalLines` と同じ）、中身が今のファイルの本文と同じ物（Claude Code が今の全文を付け直した物）。パスだけの `compact_file_reference` や、一部だけの物、更新前の本文の物は付け直されていない物として扱い、今の本文を差し込む。付け直された本文の sha256 は状態ファイルに残す。
   - compact の後に同じ見方で全文を読み直した物。
   - compact の後に `Skill` ツールで呼び直した skill と、`invoked_skills` で現在の全文が付け直された skill の `SKILL.md`。`skills[].content` の1行目にある `Base directory for this skill:` からパスを特定する。途中で切れていれば続きだけを戻す。更新前の本文なら現在の本文を戻すか、`Skill` で呼び直せる場合は呼び直しを案内する。
 - その `PreToolUse` の tool が戻す対象のファイルを `offset`・`limit` なしの `Read` で読むときは、`Read` の結果と差し込みで同じ本文が2回入らないようにそのファイルを差し込まない。`Read` の結果が全文なら `PostToolUse` で戻ったと数え、`Read` が止められたか一部だけのときは次の `PreToolUse` で差し込む。
 - transcript が読めないときは、戻す対象を全部差し込む。
 - どの tool の呼び出しも止めない。hook は `additionalContext` で文脈を足すだけで、`permissionDecision` は返さない（ほかの hook が止める操作と重なって、どの tool も呼べなくなるのを避けるため）。
+
+状態ファイルが無いときは、最後の `compact_boundary` 以降の transcript から会話に入っている本文を調べる。compact の前なら会話の先頭から調べる。`Read` や Bash の結果に加え、`file` の全文、`invoked_skills` の本文、`hook_additional_context` で戻した全文や更新の案内を使う。プロジェクト指示は分割した出力をつなぎ、`原文:` の SHA だけが違うときは差し込まない。
+
+compact 後の最初の tool の呼び出しより前でも、付け直された skill の本文が更新されていれば `UserPromptSubmit` で更新を知らせる。
 
 Claude Projects の会話中に同じ skill を `Skill` ツールで呼び直したときは、その skill の差し込みを見送る。`PostToolUse` に本文が無いときは、続く hook で transcript の本文を確認するまで差し込みを保留する。本文を確認できない場合は8回で保留を終える。`isMeta: true` の本文にインラインコマンドの実行結果が含まれる場合は、展開された箇所を除いて配信元の `SKILL.md` と照合し、元ファイルの SHA-256 を記録する。
 
@@ -100,7 +105,7 @@ Claude Code の中のどの処理を直すべきかは外からは分からな�
 - 境目の後の `invoked_skills` に無い
 - 境目の後に呼び直されてもいない
 
-これは tool の呼び出しを止めず、`additionalContext` に知らせを足すだけである。付け直されなかった skill の案内は `Skill` と `ToolSearch` の呼び出しでは出さない。`Read` でも読んだ skill の案内は1回の compact につき1回だけ出す。状態ファイルを使えないときは毎回出す。名前は `plugin:skill` の形と、`:` より後ろの名前のどちらで呼んでも同じ skill として照合する。サブエージェントの呼び出しは対象外である。
+これは tool の呼び出しを止めず、`additionalContext` に知らせを足すだけである。付け直されなかった skill の案内は `Skill` と `ToolSearch` の呼び出しでは出さない。`Read` でも読んだ skill の案内は1回の compact につき1回だけ出す。状態ファイルを使えないときは毎回出す。`SKILL.md` のパスから plugin が分かる場合は、別の plugin に同じ短縮名の skill があっても別々に案内する。パスが分からなければ `plugin:skill` とその短縮名を同じ skill として照合する。サブエージェントの呼び出しは対象外である。
 
 transcript のファイルが無いときは、`PostToolUse` で記録した `Skill` ツールの呼び出しを使い、compact の後に呼び直されていない物を全部求める（Claude Code が付け直したかが分からないため）。
 

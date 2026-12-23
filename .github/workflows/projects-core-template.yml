@@ -11,7 +11,7 @@ on:
       - plugins/projects-core/go/**
       - .github/workflows/projects-core-template.yml
   workflow_dispatch:
-  # テンプレートのリポジトリはこのリポジトリと別に変わるため、変更がなくても週1回確かめる。
+  # テンプレートのリポジトリはこのリポジトリと別に変わるため、変更がなくても週1回確認する。
   schedule:
     - cron: '17 3 * * 1'
 
