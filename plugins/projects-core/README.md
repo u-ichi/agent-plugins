@@ -196,8 +196,9 @@ Claude Projects で品質を保ちながら手戻りと確認を減らすため�
 
 hook `projects-core hook instruction-refresh` が、コーディネーターとスレッドの会話に入っている指示を `main` の今の中身に保つ。設定は無く、初期設定をしていないプロジェクトでも動く。
 
-- compact の後に、プロジェクト指示の全文と、Read ツールや Bash で全文を読んだ plugin の Markdown の今の中身を入れ直す。Bash のコマンド置換でパスを決めた読み取りも対象にする。
-- 会話の途中で、プロジェクト指示の末尾の `原文:` 行の SHA が変わったら今のプロジェクト指示の全文を入れる。plugin の新しいバージョンが届いたら、Skill ツールで呼んだ skill の `SKILL.md` と全文を読んだファイルのうち、新しい本文がまだ会話にないものを1回だけ入れる。
+- compact の後にプロジェクト指示の全文を戻す。別の hook がファイルを登録していない場合、Claude Projects では会話開始時の指示と `current.md` の `原文:` が同じリポジトリを指していれば `current.md` を使う。それ以外は会話に記録した指示を使う。
+- `Read` や Bash で全文を読んだ plugin の Markdown は現在のバージョンから戻す。`~/.claude/plugins/.trash/` は対象外とする。`Skill` で呼び直せる skill は1行で呼び直しを案内する。2回目以降の compact では直前の区間で読まなかった Markdown の全文を省き、使うときに `Read` で読み直せるようパスをまとめて知らせる。
+- 会話の途中で、プロジェクト指示の末尾の `原文:` 行の SHA が変わり本文も変わっていたら今のプロジェクト指示の全文を入れる（SHA だけの更新では入れない）。plugin の新しいバージョンが届いたら、`Skill` ツールで呼び直せる skill（frontmatter だけの変更を除く）には更新を知らせる1行を出し、それ以外の全文を読んだファイルには新しい本文を1回だけ入れる。
 - プロセスの再開をはさんだ compact の後に Claude Code の不具合で付け直されない skill について、Skill ツールでの呼び直しを求める。
 
 どの tool の呼び出しも止めず、hook の出力の `additionalContext`（Claude Code が会話に足す文）で中身を足すだけである。動きの詳細、測定と観測の結果は [スレッドへの入れ直しの hook](docs/instruction-refresh.md) にある。
@@ -206,12 +207,13 @@ hook `projects-core hook instruction-refresh` が、コーディネーターと�
 
 plugin `projects-core` は、反映と入れ直しに使う Go のコマンド `projects-core`、初期設定や反映の手順をまとめた skill `config-sync` で構成する。
 
-`projects-core` コマンドが持つのは、次の4つのサブコマンドと2つの hook の処理である。
+`projects-core` コマンドが持つのは、次の6つのサブコマンドと2つの hook の処理である。
 
-- `init`：プロジェクトと設定リポジトリのディレクトリの対応を初期設定・解除する。
-- `reflect`：ルート・プロジェクトグループ・プロジェクトの順に `AGENTS.md` をつなぎ、`原文:` 行を付けて 16,000 文字以下かを確かめる。
-- `instruction-size`：全プロジェクトの指示の文字数を事前に確かめる。
+- `init`：プロジェクトと設定リポジトリのディレクトリの対応を初期設定・解除する（`--reflect` を付けると初期設定に続けて `reflect` も実行する）。
+- `reflect`：ルート・プロジェクトグループ・プロジェクトの順に `AGENTS.md` をつなぎ、`原文:` 行を付けて 16,000 文字以下かを確認する。
+- `instruction-size`：全プロジェクトの指示の文字数を事前に確認する。
 - `check-config`：設定リポジトリの `projects-core.json` と移行ルール一覧を照合し、移行が必要な項目と手順を表示する。
+- `verify`：`instruction-size` と `check-config --strict` をまとめて実行し、全プロジェクトの文字数上限と設定構成を一度に確認する。
 - `instructions-unchanged`：設定中の指示と指定した ref（デフォルトは `origin/main`）から組み立てた指示、および未送信の設定移行依頼の有無を比較する。`変わりなし`、`変わった`、`未設定` のいずれかを1行で出力する。比較できないときは `失敗:` で始まる1行に理由を出す。
 - `hook config-sync`：`update_project_settings` の後に `原文:` 行の SHA を記録する。
 - `hook instruction-refresh`：会話への入れ直しを行う。
