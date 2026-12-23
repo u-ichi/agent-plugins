@@ -21,7 +21,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-const usage = "usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-dir <dir>] [--current <file>] | init --remove | reflect [--repo-dir <dir>] | instructions-unchanged [--repo-dir <dir>] [ref] | instruction-size [--repo <owner>/<name>] | check-config [--repo <owner>/<name>] [--repo-dir <dir>] [--ref <ref>] [--json] [--strict] | hook config-sync | hook instruction-refresh [1|2]}"
+const usage = "usage: projects-core {init --repo <owner>/<name> --project <directory> [--repo-dir <dir>] [--current <file>] [--reflect] | init --remove | reflect [--repo-dir <dir>] | instructions-unchanged [--repo-dir <dir>] [ref] | instruction-size [--repo <owner>/<name>] [--repo-dir <dir>] | check-config [--repo <owner>/<name>] [--repo-dir <dir>] [--ref <ref>] [--json] [--strict] | verify [--repo <owner>/<name>] [--repo-dir <dir>] | hook config-sync | hook instruction-refresh [1|2]}"
 
 func invalid() (int, error) { return 2, errors.New(usage) }
 func main() {
@@ -40,7 +40,7 @@ func run(args []string) (int, error) {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var repo, project, currentPath, repoDir, ref string
-	var remove, jsonOut, strict bool
+	var remove, reflectAfterInit, jsonOut, strict bool
 	nonEmptyPath := func(dst *string) func(string) error {
 		return func(path string) error {
 			if path == "" {
@@ -54,11 +54,13 @@ func run(args []string) (int, error) {
 	case "init":
 		fs.StringVar(&project, "project", "", "")
 		fs.BoolVar(&remove, "remove", false, "")
+		fs.BoolVar(&reflectAfterInit, "reflect", false, "")
 		fs.Func("current", "", nonEmptyPath(&currentPath))
 		fs.Func("repo-dir", "", nonEmptyPath(&repoDir))
-		fallthrough
-	case "instruction-size":
 		fs.StringVar(&repo, "repo", "", "")
+	case "instruction-size", "verify":
+		fs.StringVar(&repo, "repo", "", "")
+		fs.Func("repo-dir", "", nonEmptyPath(&repoDir))
 	case "check-config":
 		fs.StringVar(&repo, "repo", "", "")
 		fs.Func("repo-dir", "", nonEmptyPath(&repoDir))
@@ -99,7 +101,10 @@ func run(args []string) (int, error) {
 		return invalid()
 	}
 	if cmd == "instruction-size" {
-		return worktree(repo)
+		return worktree(repo, repoDir)
+	}
+	if cmd == "verify" {
+		return runVerify(repo, repoDir)
 	}
 	if cmd == "check-config" {
 		return runCheckConfig(repo, repoDir, ref, jsonOut, strict)
@@ -222,7 +227,9 @@ func run(args []string) (int, error) {
 		if err = s.write("project-dir", project+"\n"); err != nil {
 			return 1, err
 		}
-		return 0, nil
+		if !reflectAfterInit {
+			return 0, nil
+		}
 	}
 	r, err := s.optional("repo")
 	if err != nil {
@@ -247,7 +254,7 @@ func run(args []string) (int, error) {
 	s.repoDir = repoDir
 	s.savedRepoDir = strings.TrimSpace(storedRepoDir)
 	switch cmd {
-	case "reflect":
+	case "init", "reflect":
 		msg, e := s.reflect()
 		if e != nil {
 			return failure(cmd, e)

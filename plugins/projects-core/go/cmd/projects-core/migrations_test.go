@@ -9,6 +9,27 @@ import (
 	"time"
 )
 
+func TestInitReflectMigrationRequest(t *testing.T) {
+	f := setup(t)
+	if err := os.Remove(f.seed + "/projects-core.json"); err != nil {
+		t.Fatal(err)
+	}
+	sha := f.commit("legacy")
+	f.init(leaf)
+	f.cli(0, "", "reflect")
+	out := f.cli(0, "", "init", "--reflect", "--repo", repoName, "--project", leaf, "--current", f.state+"/next.md")
+	line, request, _ := strings.Cut(out, "\n")
+	equal(t, line, "反映 変わりなし "+sha+"（設定移行を依頼した）")
+	if !strings.Contains(request, "projects-core verify") {
+		t.Fatal(request)
+	}
+	skill := read(t, "../../../skills/config-sync/SKILL.md")
+	init, hourly, _ := strings.Cut(skill, "## 毎時の反映")
+	if !strings.Contains(init, "「毎時の反映」の手順2") || !strings.Contains(hourly, "2行目以降") {
+		t.Fatal("initial setup must follow the hourly instructions for multiline output")
+	}
+}
+
 func TestLegacyRepoWithoutProjectsCoreJSON(t *testing.T) {
 	f := setup(t)
 	// Remove projects-core.json so the repository starts in legacy (schemaVersion 1) state,
