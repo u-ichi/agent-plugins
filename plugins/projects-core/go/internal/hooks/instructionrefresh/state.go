@@ -187,6 +187,10 @@ type state struct {
 	SourceCursor        *progress         `json:"source_cursor,omitempty"`
 	MarkdownCursor      *progress         `json:"markdown_cursor,omitempty"`
 	SourceRevision      *string           `json:"source_revision,omitempty"`
+	SourceBodyDigest    *string           `json:"source_body_digest,omitempty"`
+	SkillRendered       map[string]string `json:"skill_rendered,omitempty"`
+	EpochReads          []string          `json:"epoch_reads,omitempty"`
+	Omitted             []string          `json:"omitted,omitempty"`
 	RecoveredReads      bool              `json:"recovered_reads,omitempty"`
 	SkillTranscriptRows *int              `json:"skill_transcript_rows,omitempty"`
 	PendingSkills       []pendingSkill    `json:"pending_skills,omitempty"`

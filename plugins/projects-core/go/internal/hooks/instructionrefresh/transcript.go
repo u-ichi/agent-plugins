@@ -95,9 +95,14 @@ func (env environment) scanTranscript(event object) *transcript {
 	err := transcriptEntries(event, func(row object) bool {
 		switch {
 		case boundary(row):
-			for _, name := range t.after.keys {
-				t.before.set(name, nil)
+			nextBefore := ledger{}
+			for name := range t.attached {
+				nextBefore.set(name, nil)
 			}
+			for _, name := range t.after.keys {
+				nextBefore.set(name, nil)
+			}
+			t.before = nextBefore
 			t.after = ledger{}
 			clear(t.attached)
 			clear(t.files)
@@ -176,7 +181,7 @@ func skillBases(content any, cwd string) []string {
 	var paths []string
 	for _, text := range textBlocks(content) {
 		for _, match := range skillBase.FindAllStringSubmatch(text, -1) {
-			if path := realPath(strip(match[1]), cwd); path != "" {
+			if path := realPath(strip(match[1]), cwd); path != "" && !inPluginTrash(path) {
 				paths = append(paths, path)
 			}
 		}
@@ -337,10 +342,15 @@ func failed(result object) bool {
 	return truth(result["is_error"]) || truth(result["isError"]) || result["success"] == false
 }
 
-func (env environment) transcriptReads(event object, roots map[string]bool, afterBoundary bool, observed *indexed[observedRead]) []string {
+type epochReads struct {
+	boundaries              int
+	older, previous, recent []string
+}
+
+func (env environment) transcriptReads(event object, roots map[string]bool, afterBoundary bool, observed *indexed[observedRead]) epochReads {
 	calls := make(map[string]toolCall)
 	manifests := make(manifests)
-	var recent []string
+	var reads epochReads
 	recordRead := func(path string, shown any) {
 		id := env.identity(path)
 		if observed != nil {
@@ -352,16 +362,21 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 		if !afterBoundary {
 			path = currentMarkdown(id, path, manifests)
 		}
-		recent = append(recent, path)
+		reads.recent = append(reads.recent, path)
 	}
 	compacted := !afterBoundary
 	transcriptEntries(event, func(row object) bool {
-		if (afterBoundary || observed != nil) && boundary(row) {
+		if boundary(row) {
+			reads.boundaries++
+			if !afterBoundary && observed == nil {
+				reads.older = append(reads.older, reads.previous...)
+				reads.previous = reads.recent
+			}
 			if observed != nil {
 				*observed = indexed[observedRead]{}
 			}
 			clear(calls)
-			recent = nil
+			reads.recent = nil
 			compacted = true
 		}
 		if !compacted {
@@ -428,7 +443,7 @@ func (env environment) transcriptReads(event object, roots map[string]bool, afte
 		}
 		return true
 	}, `"Read"`, `"Bash"`, `"tool_result"`, `"compact_boundary"`)
-	return recent
+	return reads
 }
 
 func valueOr(obj object, key string, fallback any) any {
