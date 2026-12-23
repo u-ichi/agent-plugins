@@ -1241,6 +1241,54 @@ class HookTests(unittest.TestCase):
         self.assertIn("Skill", contexts[0])
         self.assertNotIn(new_text, contexts[0])
 
+    def test_compact_current_instructions_require_same_repository(self):
+        self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
+        first = "Old rules\n原文: example/settings@aaaaaaa"
+        self.write_transcript(user(instruction_block(first)), BOUNDARY)
+        for repo, expected in [("example/other", first), ("example/settings", None)]:
+            current = f"New rules\nMore rules\n原文: {repo}@bbbbbbb"
+            self.write(self.home / "current.md", current)
+            restored, _ = self.compact()
+            self.assertTrue(restored["additionalContext"].endswith(expected or current), restored)
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_compact_excludes_trash_after_bash_substitution(self):
+        self.env["PROJECTS_CORE_DIR"] = str(self.home)
+        skill = self.synced_skill(1, "Rules")
+        old = "Old notes read with command substitution.\n" * 10
+        self.write(skill.with_name("notes.md"), old)
+        args = {"command": f'cat "$(ls -td {self.plugins}/synced/main/sample*/skills/rules/notes.md | head -1)"'}
+        self.post("Bash", args, {"stdout": old})
+        self.write_transcript(
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "id": "b1", "input": args}]}},
+            user([{"type": "tool_result", "tool_use_id": "b1", "content": old}],
+                 toolUseResult={"stdout": old}),
+            BOUNDARY,
+        )
+        trash = self.plugins / ".trash/previous/sample"
+        trash.parent.mkdir(parents=True)
+        skill.parents[2].rename(trash)
+        new = self.synced_skill(2, "Rules").with_name("notes.md")
+        self.write(new, "Current notes")
+        self.compact()
+        context = self.pre("Bash")["additionalContext"]
+        self.assertNotIn(".trash", context)
+        self.assertNotIn(old, context)
+        self.assertIn(str(new), context)
+        self.assertEqual(context.count("Current notes"), 1)
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_compact_excludes_trash_in_legacy_state(self):
+        self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
+        stale = self.write(self.plugins / ".trash/previous/sample/notes.md", "Old notes")
+        self.write(self.state / "session.json", json.dumps({
+            "files": {str(stale): None}, "before": {}, "after": {}, "skill_bases": [],
+        }))
+        self.write_transcript(BOUNDARY)
+        self.compact()
+        self.assertIsNone(self.pre("Bash"))
+
     def test_compact_recovers_bash_subshell_read_without_state(self):
         skill = self.synced_skill(1, "Skill instructions.\n")
         old_text = "The original notes were read in full.\n" * 12
@@ -1299,6 +1347,7 @@ class HookTests(unittest.TestCase):
         self.assertIsNone(self.pre("Bash"))
 
     def test_multi_compact_drops_markdown_and_skills_unused_in_previous_epoch(self):
+        self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
         old_doc = self.write(self.plugins / "plugin/epoch0.md", "epoch 0 abandoned guide")
         active_doc = self.write(self.plugins / "plugin/epoch1.md", "epoch 1 active guide")
         read_meta = {"file": {"startLine": 1, "numLines": 1, "totalLines": 1}}
@@ -1337,6 +1386,8 @@ class HookTests(unittest.TestCase):
         self.assertIn("epoch 1 active guide", after_c2)
         self.assertIn("active:skill", after_c2)
         self.assertNotIn("epoch 0 abandoned guide", after_c2)
+        self.assertIn(str(old_doc), after_c2)
+        self.assertIn("Read", after_c2)
         self.assertNotIn("old:skill", after_c2)
         self.assertIsNone(self.pre("Bash"))
 
