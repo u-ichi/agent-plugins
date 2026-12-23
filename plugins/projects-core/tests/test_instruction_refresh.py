@@ -1244,13 +1244,25 @@ class HookTests(unittest.TestCase):
     def test_compact_current_instructions_require_same_repository(self):
         self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
         first = "Old rules\n原文: example/settings@aaaaaaa"
-        self.write_transcript(user(instruction_block(first)), BOUNDARY)
-        for repo, expected in [("example/other", first), ("example/settings", None)]:
-            current = f"New rules\nMore rules\n原文: {repo}@bbbbbbb"
-            self.write(self.home / "current.md", current)
-            restored, _ = self.compact()
-            self.assertTrue(restored["additionalContext"].endswith(expected or current), restored)
-        self.assertIsNone(self.pre("Bash"))
+        current = "New rules\nMore rules\n原文: example/settings@bbbbbbb"
+        for index, (initial, file_body, expected) in enumerate([
+            (first, None, first),
+            (first, "Unmanaged", first),
+            (first, current.replace("example/settings", "example/other"), first),
+            ("Unmanaged", current, "Unmanaged"),
+            (first, current, current),
+            ("Project\n    Old rules\n    原文: example/settings@aaaaaaa", current, "Project\n\n" + current),
+        ]):
+            session = f"case-{index}"
+            self.write_transcript(user(instruction_block(initial)), BOUNDARY)
+            if file_body:
+                self.write(self.home / "current.md", file_body)
+            restored, _ = self.compact(session_id=session)
+            self.assertTrue(restored["additionalContext"].endswith(expected), restored)
+            self.assertIsNone(self.pre("Bash", session_id=session))
+            if current in expected:
+                self.write(self.home / "current.md", current.replace("bbbbbbb", "ccccccc"))
+                self.assertIsNone(self.submit("continue", session_id=session))
 
     def test_compact_excludes_trash_after_bash_substitution(self):
         self.env["PROJECTS_CORE_DIR"] = str(self.home)
@@ -1286,8 +1298,20 @@ class HookTests(unittest.TestCase):
             "files": {str(stale): None}, "before": {}, "after": {}, "skill_bases": [],
         }))
         self.write_transcript(BOUNDARY)
+        self.assertIsNone(self.pre("Bash"))
         self.compact()
         self.assertIsNone(self.pre("Bash"))
+
+    def test_legacy_state_uses_last_delivered_revision_for_sha_only_updates(self):
+        self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
+        self.write_transcript(user(instruction_block("First\n原文: example/settings@aaaaaaa")))
+        self.write(self.state / "session.json", json.dumps({
+            "files": {}, "before": {}, "after": {}, "skill_bases": [],
+            "source_revision": "example/settings@bbbbbbb",
+        }))
+        for sha in ("bbbbbbb", "ccccccc"):
+            self.write(self.home / "current.md", f"Updated\n原文: example/settings@{sha}")
+            self.assertIsNone(self.pre("Bash"))
 
     def test_compact_recovers_bash_subshell_read_without_state(self):
         skill = self.synced_skill(1, "Skill instructions.\n")
@@ -1349,11 +1373,15 @@ class HookTests(unittest.TestCase):
     def test_multi_compact_drops_markdown_and_skills_unused_in_previous_epoch(self):
         self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
         old_doc = self.write(self.plugins / "plugin/epoch0.md", "epoch 0 abandoned guide")
+        other_doc = self.write(self.plugins / "plugin/notes.md", "unused notes")
+        skill = self.write(self.plugins / "plugin/skills/rules/SKILL.md", "---\nname: rules\n---\nRules")
         active_doc = self.write(self.plugins / "plugin/epoch1.md", "epoch 1 active guide")
         read_meta = {"file": {"startLine": 1, "numLines": 1, "totalLines": 1}}
 
         # Epoch 0: read old_doc and call old:skill, then Compact #1
         self.post_read(old_doc, read_meta)
+        self.post_read(other_doc, read_meta)
+        self.post_read(skill, read_meta)
         rows = [
             calls("old:skill"),
             {"type": "assistant", "message": {"content": [
@@ -1387,7 +1415,10 @@ class HookTests(unittest.TestCase):
         self.assertIn("active:skill", after_c2)
         self.assertNotIn("epoch 0 abandoned guide", after_c2)
         self.assertIn(str(old_doc), after_c2)
-        self.assertIn("Read", after_c2)
+        self.assertIn(str(other_doc), after_c2)
+        self.assertNotIn("unused notes", after_c2)
+        self.assertNotIn(str(skill), after_c2)
+        self.assertIn("Read で読み直してください", after_c2)
         self.assertNotIn("old:skill", after_c2)
         self.assertIsNone(self.pre("Bash"))
 

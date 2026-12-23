@@ -160,6 +160,9 @@ func recordBash(command, stdout, cat, cwd string, roots map[string]bool, syncedC
 	}
 	for root := range roots {
 		filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.IsDir() && inPluginTrash(path) {
+				return filepath.SkipDir
+			}
 			if err == nil && !entry.IsDir() && strings.HasSuffix(entry.Name(), ".md") {
 				if path := realPath(path, ""); markdownPath(path, roots) {
 					candidates[path] = true
@@ -236,6 +239,7 @@ func (env environment) markDelivered(s *state, path string, shown any, skillBody
 
 func (env environment) rememberDelivery(s *state, path, version string, skill bool) {
 	id := env.identity(path)
+	s.Omitted = slices.DeleteFunc(s.Omitted, func(key string) bool { return env.identity(key) == id })
 	liveSkill := skill && version != "" && env.projects && id.account != ""
 	if liveSkill && s.LiveSkills == nil {
 		s.LiveSkills = new(ledger)

@@ -115,8 +115,16 @@ func beneath(path, root string) bool {
 	return root != "" && strings.HasPrefix(path, strings.TrimRight(root, "/")+"/")
 }
 
+func inPluginTrash(path string) bool {
+	if !strings.Contains(path, "/.trash") {
+		return false
+	}
+	root := filepath.Join(realPath(filepath.Join(homeDirectory(), ".claude", "plugins"), ""), ".trash")
+	return path == root || beneath(path, root)
+}
+
 func markdownPath(path string, roots map[string]bool) bool {
-	if filepath.Ext(path) != ".md" || filepath.Base(path) == ".md" {
+	if filepath.Ext(path) != ".md" || filepath.Base(path) == ".md" || inPluginTrash(path) {
 		return false
 	}
 	for root := range roots {
@@ -284,7 +292,8 @@ var skillMetaField = regexp.MustCompile(`(?m)^[ \t]*(?:name|description)[ \t]*:`
 const notifiedPrefix = "notified:"
 
 func withoutSourceSHA(text string) string {
-	return sourceSHALine.ReplaceAllString(strip(text), "${1}")
+	_, body := platformLine(text)
+	return sourceSHALine.ReplaceAllString(strip(body), "${1}")
 }
 
 func (env environment) callableSkillName(id identity, path, content string, s *state) (string, bool) {
@@ -369,7 +378,7 @@ func (env environment) setSkillRendered(s *state, id identity, path, rendered st
 	s.SkillRendered[path] = digest(rendered)
 }
 
-func (env environment) lookupSkillRendered(s *state, key string) string {
+func (env environment) lookupSkillRendered(s *state, key, seen string) string {
 	if s != nil && s.SkillRendered != nil {
 		if d := s.SkillRendered[key]; d != "" {
 			return d
@@ -381,7 +390,7 @@ func (env environment) lookupSkillRendered(s *state, key string) string {
 			}
 		}
 	}
-	if raw, ok := readText(key); ok {
+	if raw, ok := readText(key); ok && digest(raw) == seen {
 		return digest(renderSkill(raw, key))
 	}
 	return ""

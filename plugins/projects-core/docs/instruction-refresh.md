@@ -31,8 +31,10 @@ Claude Code の compact では PreCompact、要約の作成、SessionStart（`so
 `SessionStart`（`source` が `compact`）の hook は次の順にプロジェクト指示を取り出し、前置きを付けて `additionalContext` で出力する。いずれも取れなければ何もしない。
 
 1. 状態ファイルと同じフォルダの `<session_id>.sources.json` に `{"instructions": {"path": "<絶対パス>"}}` があれば、そのパスが指すファイルの今の全文を使う。このファイルはこの hook ではなくほかの hook が書く（会話の途中でプロジェクト指示を新しい本文に差し替える hook が、元のファイルを知らせるため）。読めないか空のときは次へ進む。
-2. transcript の最初の `user` の行にあるプロジェクト指示のブロックの中身を使う。
+2. transcript の最初の `user` の行からプロジェクト指示のブロックを取り出す。
 3. transcript から取れないときは、`UserPromptSubmit` の hook が状態ファイルに保存した内容を使う。transcript のファイルが無い環境のために、`UserPromptSubmit` の hook は `prompt` に同じ形のブロックがあれば中身を状態ファイルに保存する（新しい物で上書きする）。
+
+Claude Projects では transcript または状態ファイルから取り出した指示と `/mnt/project-files/projects-core/current.md` の `原文:` を比べる。`PROJECTS_CORE_DIR` があればそのフォルダの `current.md` を読む。両方の `原文:` が同じリポジトリを指すときは `current.md` の全文を使う。Claude Projects が指示の上に付けた1行は残す。リポジトリが違うとき、どちらかに `原文:` が無いとき、`current.md` を読めないときは取り出した指示をそのまま使う。
 
 transcript の `user` のテキストや `prompt` からプロジェクト指示のブロックとして数えるのは、テキストの先頭にある `<project-instructions nonce="...">`、または先頭の `<session-context nonce="...">` の中で行頭にある最初の `<project-instructions nonce="...">` から、同じ nonce の閉じタグ `</project-instructions nonce="...">` までの中身（タグと前後の空白を除く）だけである。nonce が違う閉じタグでは切らない。テキストのブロックごとに別々に読み、本文の途中に引用されたタグと、hook が差し込んだ文脈（`hook_additional_context`）の中のタグは数えない。
 
@@ -44,7 +46,9 @@ Claude Code は hook 1つの追加の文脈を UTF-16 の単位で 10,000 文字
 
 - `PostToolUse` の hook が全文を読んだ Markdown を状態ファイルに記録する。全文を読んだと数えるのは、`offset`・`limit` なしの `Read` ツールと、Bash の `cat` などで出力にファイルの全文がそのまま出た読み取りである。出力が切り詰められた物や一部だけの読み取りは数えない。
 - 対象は、実パスが `~/.claude/plugins` の下にある Markdown と、`Skill` ツールの結果の `Base directory for this skill:` の行が示すフォルダの下にある Markdown である。`Read` ツールや Bash の `cat` で全文を読んだ `SKILL.md` もほかの Markdown と同じ条件で記録する（`Skill` ツールでは呼べず、`SKILL.md` を `Read` で読む skill があるため）。`Skill` ツールで呼んだだけの skill の `SKILL.md` は2つ目の問題の対処で戻すため、記録しない。
-- `SessionStart`（`compact`）で、状態ファイルに記録した Markdown に加えて、transcript にある全文の読み取りも戻す対象にする。Bash のコマンド置換でパスを決めた `cat` でも、標準出力に Markdown の全文があれば対象に含める。ただし compact が2回以上起きた会話（transcript に `compact_boundary` が2つ以上あるとき）では、1つ前の `compact_boundary` 以降に一度も読まれなかった古い区間の Markdown は対象から外し、もう使っていない手順書を compact のたびに差し込み続けないようにする。
+- `~/.claude/plugins/.trash/` の下は記録しない。以前の状態ファイルにパスが残っていても復元や更新の対象にしない。同期で plugin が更新されたときは `manifest.json` から現在のフォルダを調べ、同じ plugin の同じ相対パスにある Markdown を現在のパスと本文で1回だけ扱う。
+- `SessionStart`（`compact`）では状態ファイルと transcript の両方から全文を読んだ Markdown を探す。Bash のコマンド置換でパスを決めた `cat` でも、標準出力に Markdown の全文があれば対象に含める。
+- transcript に `compact_boundary` が2つ以上あれば、1つ前の `compact_boundary` 以降に読んだ Markdown だけを戻す。それより前にだけ読んだ Markdown は `PreToolUse` でパスをまとめて知らせ、使うときに `Read` で読み直すよう案内する。`Skill` で呼び直せる `SKILL.md` はこの案内に含めない。
 - `PreToolUse` の hook が戻す対象から次の3つを除き、さらに `Skill` ツールで呼び直せる skill（plugin の `skills/<名前>/SKILL.md` で YAML frontmatter に `name` または `description` があり `disable-model-invocation: true` でないもの）については全文の代わりに呼び直しを案内する1行だけを出し、残りのファイルの今の本文を `additionalContext` で差し込む。1回に 9,000 UTF-16 単位まで差し込み、入らない分は次の tool の呼び出しで続ける。差し込みの途中でファイルの内容が変わったときは、今の本文の最初から差し込み直す。
   - 最後の `compact_boundary` の行の後に、`attachment.type` が `file` でそのパスの attachment があり、行がファイル全体を示していて（`startLine` が 1 で `numLines` が `totalLines` と同じ）、中身が今のファイルの本文と同じ物（Claude Code が今の全文を付け直した物）。パスだけの `compact_file_reference` や、一部だけの物、更新前の本文の物は付け直されていない物として扱い、今の本文を差し込む。付け直された本文の sha256 は状態ファイルに残す。
   - compact の後に同じ見方で全文を読み直した物。
