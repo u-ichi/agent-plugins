@@ -115,8 +115,17 @@ func beneath(path, root string) bool {
 	return root != "" && strings.HasPrefix(path, strings.TrimRight(root, "/")+"/")
 }
 
+func inPluginTrash(path string) bool {
+	if !strings.Contains(path, "/.trash") {
+		return false
+	}
+	root := filepath.Join(realPath(filepath.Join(homeDirectory(), ".claude", "plugins"), ""), ".trash")
+	path = realPath(path, "")
+	return path == root || beneath(path, root)
+}
+
 func markdownPath(path string, roots map[string]bool) bool {
-	if filepath.Ext(path) != ".md" || filepath.Base(path) == ".md" {
+	if filepath.Ext(path) != ".md" || filepath.Base(path) == ".md" || inPluginTrash(path) {
 		return false
 	}
 	for root := range roots {
@@ -277,6 +286,119 @@ var skillFrontmatter = regexp.MustCompile(`(?ms)\A---[\t\v\f\r\p{Z}\x{0085}\x{00
 var skillPlaceholder = regexp.MustCompile(`\$ARGUMENTS(?:\[\p{Nd}+\])?|\$\p{Nd}+|\$\{[A-Za-z_][A-Za-z_0-9]*\}`)
 var skillExpansion = regexp.MustCompile(skillPlaceholder.String() + "|!`[^`]+`")
 var skillArguments = regexp.MustCompile(`(?:^|\n)ARGUMENTS: [^\n]*\z`)
+var sourceSHALine = regexp.MustCompile(`(?m)^(原文: [^@\s]+@)[0-9a-fA-F]{7,40}`)
+var disableModelInvocation = regexp.MustCompile(`(?mi)^[ \t]*disable-model-invocation[ \t]*:[ \t]*true[ \t]*(?:#.*)?\r?$`)
+var skillMetaField = regexp.MustCompile(`(?m)^[ \t]*(?:name|description)[ \t]*:`)
+
+const notifiedPrefix = "notified:"
+
+func withoutSourceSHA(text string) string {
+	_, body := platformLine(text)
+	return sourceSHALine.ReplaceAllString(strip(body), "${1}")
+}
+
+func (env environment) callableSkillName(id identity, path, content string, s *state) (string, bool) {
+	if filepath.Base(path) != "SKILL.md" {
+		return "", false
+	}
+	fm := skillFrontmatter.FindString(content)
+	if fm != "" && disableModelInvocation.MatchString(fm) {
+		return "", false
+	}
+	if s != nil {
+		for name, base := range s.SkillPaths {
+			if env.identity(filepath.Join(base, "SKILL.md")) == id {
+				return name, true
+			}
+		}
+		for _, list := range []*ledger{s.LiveSkills, s.SkillMD} {
+			if list == nil {
+				continue
+			}
+			for _, k := range list.keys {
+				if env.identity(k) == id {
+					return env.deriveSkillName(id, path), true
+				}
+			}
+		}
+	}
+	if fm == "" || !skillMetaField.MatchString(fm) {
+		return "", false
+	}
+	if name := env.pluginSkillName(id, path); name != "" {
+		return name, true
+	}
+	return "", false
+}
+
+func (env environment) pluginSkillName(id identity, path string) string {
+	if id.account != "" {
+		parts := strings.Split(id.relative, "/")
+		if len(parts) == 3 && parts[0] == "skills" && parts[1] != "" && parts[2] == "SKILL.md" {
+			return id.plugin + ":" + parts[1]
+		}
+		return ""
+	}
+	if beneath(path, env.pluginRoot) {
+		rel := strings.TrimPrefix(path, strings.TrimRight(env.pluginRoot, "/")+"/")
+		parts := strings.Split(rel, "/")
+		if len(parts) == 3 && parts[0] == "skills" && parts[1] != "" && parts[2] == "SKILL.md" {
+			return parts[1]
+		}
+		if len(parts) >= 4 && parts[len(parts)-3] == "skills" && parts[len(parts)-2] != "" && parts[len(parts)-1] == "SKILL.md" {
+			plugin := generationSuffix.ReplaceAllString(parts[len(parts)-4], "")
+			if len(parts) == 7 && parts[0] == "cache" {
+				plugin = parts[2]
+			}
+			return plugin + ":" + parts[len(parts)-2]
+		}
+	}
+	return ""
+}
+
+func (env environment) deriveSkillName(id identity, path string) string {
+	if name := env.pluginSkillName(id, path); name != "" {
+		return name
+	}
+	dir := filepath.Base(filepath.Dir(path))
+	if id.plugin != "" && dir != "" && dir != id.plugin {
+		return id.plugin + ":" + dir
+	}
+	return dir
+}
+
+func (env environment) setSkillRendered(s *state, id identity, path, rendered string) {
+	if s == nil {
+		return
+	}
+	if s.SkillRendered == nil {
+		s.SkillRendered = make(map[string]string)
+	}
+	for k := range s.SkillRendered {
+		if env.identity(k) == id && k != path {
+			delete(s.SkillRendered, k)
+		}
+	}
+	s.SkillRendered[path] = digest(rendered)
+}
+
+func (env environment) lookupSkillRendered(s *state, key, seen string) string {
+	if s != nil && s.SkillRendered != nil {
+		if d := s.SkillRendered[key]; d != "" {
+			return d
+		}
+		id := env.identity(key)
+		for k, d := range s.SkillRendered {
+			if env.identity(k) == id && d != "" {
+				return d
+			}
+		}
+	}
+	if raw, ok := readText(key); ok && digest(raw) == seen {
+		return digest(renderSkill(raw, key))
+	}
+	return ""
+}
 
 const skillTruncation = "[... skill content truncated for compaction"
 

@@ -15,22 +15,34 @@ func readFile(path string) (string, error) {
 	return string(data), err
 }
 
-func worktree(repo string) (int, error) {
+func worktree(repo, repoDir string) (int, error) {
+	base := "."
+	if repoDir != "" {
+		abs, err := filepath.Abs(repoDir)
+		if err != nil {
+			return 1, err
+		}
+		base = abs
+	}
+	readAtBase := func(rel string) (string, error) {
+		return readFile(filepath.Join(base, rel))
+	}
 	if repo == "" {
-		repo = origin(".")
+		repo = origin(base)
 	}
 	if !validRepo(repo) {
-		return 2, errors.New("usage: projects-core instruction-size --repo <owner>/<name>")
+		return 2, errors.New("usage: projects-core instruction-size --repo <owner>/<name> [--repo-dir <dir>]")
 	}
-	cfg, _, err := readRepoConfig(readFile)
+	cfg, _, err := readRepoConfig(readAtBase)
 	if err != nil {
 		return 1, err
 	}
 	var projects []string
 	seen := map[string]bool{}
 	groups := map[string]bool{}
-	err = filepath.WalkDir("projects", func(path string, d fs.DirEntry, err error) error {
-		if path == "projects" && errors.Is(err, os.ErrNotExist) {
+	projectsRoot := filepath.Join(base, "projects")
+	err = filepath.WalkDir(projectsRoot, func(path string, d fs.DirEntry, err error) error {
+		if path == projectsRoot && errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		if err != nil {
@@ -39,14 +51,18 @@ func worktree(repo string) (int, error) {
 		if d.IsDir() {
 			return nil
 		}
-		dir := filepath.Dir(path)
+		relPath, relErr := filepath.Rel(base, path)
+		if relErr != nil {
+			return relErr
+		}
+		dir := filepath.ToSlash(filepath.Dir(relPath))
 		match := d.Name() == "AGENTS.md" || (cfg.SchemaVersion >= 2 && d.Name() == "AGENTS.claude.md")
 		if match && dir != "projects" {
 			if !seen[dir] {
 				seen[dir] = true
 				projects = append(projects, dir)
 			}
-			for p := filepath.Dir(dir); p != "."; p = filepath.Dir(p) {
+			for p := filepath.ToSlash(filepath.Dir(dir)); p != "."; p = filepath.ToSlash(filepath.Dir(p)) {
 				groups[p] = true
 			}
 		}
@@ -61,7 +77,7 @@ func worktree(repo string) (int, error) {
 		if groups[p] {
 			continue
 		}
-		next, _, _, _, err := assembleWithConfig(repo, p, "0000000", readFile)
+		next, _, _, _, err := assembleWithConfig(repo, p, "0000000", readAtBase)
 		if err != nil {
 			return 1, err
 		}
@@ -74,4 +90,19 @@ func worktree(repo string) (int, error) {
 		fmt.Printf("%s: %d / 16000 文字（残り %d） %s\n", p, n, 16000-n, mark)
 	}
 	return status, nil
+}
+
+func runVerify(repo, repoDir string) (int, error) {
+	sizeCode, err := worktree(repo, repoDir)
+	if err != nil {
+		return sizeCode, err
+	}
+	cfgCode, err := runCheckConfig(repo, repoDir, "", false, true)
+	if err != nil {
+		return cfgCode, err
+	}
+	if sizeCode != 0 || cfgCode != 0 {
+		return 1, nil
+	}
+	return 0, nil
 }

@@ -127,6 +127,20 @@ func (f fixture) cli(code int, input string, args ...string) string {
 	return string(out)
 }
 
+func TestInitReflectFetchFailure(t *testing.T) {
+	f := setup(t)
+	wrapper := f.root + "/bin/git"
+	put(t, wrapper, strings.Replace(read(t, wrapper), `case "$1" in`, `if [ "$1" = fetch ] && [ -f "$PROJECTS_CORE_DIR/project-dir" ]; then
+    exit 1
+fi
+case "$1" in`, 1))
+	f.cli(1, "", "init", "--reflect", "--repo", repoName, "--project", leaf)
+	equal(t, read(t, f.state+"/project-dir"), leaf+"\n")
+	if out := f.cli(0, "", "reflect"); !strings.HasPrefix(out, "失敗:") {
+		t.Fatal(out)
+	}
+}
+
 func (f fixture) init(project string) {
 	f.t.Helper()
 	f.cli(0, "", "init", "--repo", repoName, "--project", project)
@@ -558,4 +572,36 @@ func TestClaudeSpecificInstructions(t *testing.T) {
 	if strings.Count(size, "projects/claude-only:") != 1 {
 		t.Fatalf("expected projects/claude-only once in instruction-size, got:\n%s", size)
 	}
+}
+
+func TestVerifyAndInitReflect(t *testing.T) {
+	f := setup(t)
+	out := f.cli(0, "", "verify", "--repo-dir", f.clone)
+	if !strings.Contains(out, "projects/p:") || !strings.Contains(out, "設定構成: 最新 (schemaVersion 2)") {
+		t.Fatalf("unexpected verify output:\n%s", out)
+	}
+
+	// Oversized instructions fail verify with exit code 1.
+	orig := read(t, f.clone+"/projects/p/AGENTS.md")
+	put(t, f.clone+"/projects/p/AGENTS.md", strings.Repeat("文", 16005))
+	if bad := f.cli(1, "", "verify", "--repo-dir", f.clone); !strings.Contains(bad, "上限超え") {
+		t.Fatalf("expected oversize failure in verify, got:\n%s", bad)
+	}
+	put(t, f.clone+"/projects/p/AGENTS.md", orig)
+
+	// Missing projects-core.json fails strict check inside verify with exit code 1.
+	if err := os.Remove(f.clone + "/projects-core.json"); err != nil {
+		t.Fatal(err)
+	}
+	if bad := f.cli(1, "", "verify", "--repo-dir", f.clone); !strings.Contains(bad, "schema-v2-claude-instructions") {
+		t.Fatalf("expected strict config failure in verify, got:\n%s", bad)
+	}
+
+	// init --reflect initializes and outputs reflect request in one call.
+	sha := mustGit(t, f.bare, "rev-parse", "--short=7", "main")
+	initOut := f.cli(0, "", "init", "--reflect", "--repo", repoName, "--project", leaf)
+	if !strings.HasPrefix(initOut, "反映 "+sha+"（依頼した）\n") || !strings.Contains(initOut, "update_project_settings") {
+		t.Fatalf("unexpected init --reflect output:\n%s", initOut)
+	}
+	f.cli(2, "", "init", "--remove", "--reflect")
 }

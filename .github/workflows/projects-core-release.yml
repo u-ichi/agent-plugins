@@ -5,6 +5,8 @@ on:
     branches: ['**']
     paths:
       - plugins/projects-core/go/**
+      - plugins/projects-core/hooks/**
+      - plugins/projects-core/tests/**
       - plugins/projects-core/tools/projects-core
       - .github/workflows/projects-core-release.yml
   workflow_dispatch:
@@ -28,7 +30,9 @@ jobs:
         with:
           go-version: 1.24.x
       - name: Test
-        run: go -C plugins/projects-core/go test ./...
+        run: |
+          go -C plugins/projects-core/go test ./...
+          python3 -m unittest discover -s plugins/projects-core/tests
       - name: Compute source hash
         id: hash
         run: echo "hash=$(sh plugins/projects-core/tools/projects-core --source-hash)" >> "$GITHUB_OUTPUT"
