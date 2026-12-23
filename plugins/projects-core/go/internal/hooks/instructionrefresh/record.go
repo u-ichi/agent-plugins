@@ -264,6 +264,11 @@ func (env environment) rememberDelivery(s *state, path, version string, skill bo
 		}
 		list.set(path, version)
 	}
+	if filepath.Base(path) == "SKILL.md" && version != "" && !strings.HasPrefix(version, notifiedPrefix) {
+		if raw, ok := readText(path); ok {
+			env.setSkillRendered(s, id, path, renderSkill(raw, path))
+		}
+	}
 	env.publish(s)
 }
 
@@ -359,6 +364,7 @@ func (env environment) recordMarkdown(event object, s *state, tool string, args,
 		id := env.identity(path)
 		if (isFile(path) || hasContent) && (s.Compact == nil || env.projects && id.account != "" ||
 			realPath(currentMarkdown(id, path, manifests), "") == path) {
+			addEpochRead(s, path)
 			env.markDelivered(s, path, file["content"], nil)
 		}
 		return
@@ -373,6 +379,7 @@ func (env environment) recordMarkdown(event object, s *state, tool string, args,
 		if s.Compact != nil && filepath.Base(cat) == "SKILL.md" {
 			addSkillRead(s, cat)
 			if realPath(currentMarkdown(env.identity(cat), cat, manifests), "") == cat {
+				addEpochRead(s, cat)
 				env.markDelivered(s, cat, stdout, nil)
 			}
 			return
@@ -383,7 +390,14 @@ func (env environment) recordMarkdown(event object, s *state, tool string, args,
 		if path == cat {
 			shown = stdout
 		}
+		addEpochRead(s, path)
 		env.markDelivered(s, path, shown, nil)
+	}
+}
+
+func addEpochRead(s *state, path string) {
+	if s.Compact != nil && !slices.Contains(s.EpochReads, path) {
+		s.EpochReads = append(s.EpochReads, path)
 	}
 }
 

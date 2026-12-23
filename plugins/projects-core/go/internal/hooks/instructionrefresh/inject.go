@@ -161,7 +161,7 @@ func header(path string, index, total int, skill, continuation bool) string {
 		"前に読んだものの代わりに、これに従ってください。\n\n", index, total, path)
 }
 
-func (env environment) inject(s *state, t *transcript, reading string) (string, bool) {
+func (env environment) inject(s *state, t *transcript, reading string, notifiedSkills []string) (string, bool) {
 	var attached map[identity]map[string]bool
 	var skills indexed[string]
 	if t != nil {
@@ -224,21 +224,44 @@ func (env environment) inject(s *state, t *transcript, reading string) (string, 
 		continuation := false
 		if filepath.Base(path) == "SKILL.md" {
 			if skill {
-				content = renderSkill(content, path)
-				prefix := skillPrefixLength(stringValue(t.skills.values[skillPath]), content, skillPlaceholder)
-				if prefix == len(content) {
+				rendered := renderSkill(content, path)
+				prefix := skillPrefixLength(stringValue(t.skills.values[skillPath]), rendered, skillPlaceholder)
+				if prefix == len(rendered) {
 					entry.list.set(entry.key, version)
+					env.setSkillRendered(s, id, path, rendered)
 					changed = true
 					continue
 				}
-				if prefix >= 0 {
-					content, continuation = content[prefix:], true
+				if prefix > 0 {
+					content, continuation = rendered[prefix:], true
+					if skillPlaceholder.MatchString(content) {
+						notice = fmt.Sprintf("Skill ツールで %s を呼び直して、本文の引数を展開してください。", path)
+					}
+				} else if skillPlaceholder.MatchString(rendered) {
+					notice = fmt.Sprintf("Skill ツールで %s を呼び直して、本文の引数を展開してください。", path)
+				} else {
+					skillName, _ := env.callableSkillName(id, path, content, s)
+					if skillName == "" {
+						skillName = env.deriveSkillName(id, path)
+					}
+					notice = fmt.Sprintf("会話が compact された後に付け直された skill「%s」は更新前の本文です。今の作業で使うときは Skill ツールで呼び直すか、%s を Read してください。", skillName, path)
+				}
+			} else if skillName, callable := env.callableSkillName(id, path, content, s); callable {
+				if slices.ContainsFunc(notifiedSkills, func(n string) bool { return sameSkillName(n, skillName) }) {
+					entry.list.set(entry.key, notifiedPrefix+version)
+					changed = true
+					continue
+				}
+				if skillPlaceholder.MatchString(content) {
+					notice = fmt.Sprintf("Skill ツールで %s を呼び直して、本文の引数を展開してください。", path)
+				} else {
+					notice = fmt.Sprintf("会話が compact された後、前に読んだ skill「%s」の全文は差し込みません。今の作業で使うときは Skill ツールで呼び直すか、%s を Read してください。", skillName, path)
 				}
 			} else {
 				content = expandSkillDir(content, path)
-			}
-			if skillPlaceholder.MatchString(content) {
-				notice = fmt.Sprintf("Skill ツールで %s を呼び直して、本文の引数を展開してください。", path)
+				if skillPlaceholder.MatchString(content) {
+					notice = fmt.Sprintf("Skill ツールで %s を呼び直して、本文の引数を展開してください。", path)
+				}
 			}
 		}
 		size := max(1, units(content))
@@ -274,10 +297,8 @@ func (env environment) inject(s *state, t *transcript, reading string) (string, 
 		}
 		if notice == "" {
 			entry.list.set(entry.key, version)
-		} else if skill {
-			entry.list.set(entry.key, "")
 		} else {
-			entry.list.set(entry.key, false)
+			entry.list.set(entry.key, notifiedPrefix+version)
 		}
 		changed = true
 	}
@@ -391,6 +412,11 @@ func (env environment) recoverLiveSkills(event object, s *state) {
 				s.LiveSkills = new(ledger)
 			}
 			s.LiveSkills.set(skill.path, version)
+			if ok {
+				env.setSkillRendered(s, id, skill.path, renderSkill(raw, skill.path))
+			} else {
+				env.setSkillRendered(s, id, skill.path, strip(skill.body))
+			}
 			existing.set(id, fileEntry{s.LiveSkills, skill.path})
 		}
 	}
@@ -495,23 +521,37 @@ func (env environment) liveUpdates(event object, s *state, reading string) strin
 	}
 	source, sourcePath := env.projectSource()
 	if revision := sourceRevision(source); revision != "" {
-		if s.SourceRevision == nil {
+		if s.SourceRevision == nil || s.SourceBodyDigest == nil {
 			previous := firstInstructions(event)
 			if previous == nil || *previous == "" {
 				previous = s.Instructions
 			}
-			initial := revision
-			if previous != nil {
-				if old := sourceRevision(*previous); old != "" {
-					initial = old
+			if s.SourceRevision == nil {
+				initial := revision
+				if previous != nil {
+					if old := sourceRevision(*previous); old != "" {
+						initial = old
+					}
 				}
+				s.SourceRevision = &initial
 			}
-			s.SourceRevision = &initial
+			if s.SourceBodyDigest == nil && previous != nil && *previous != "" {
+				prevDigest := digest(withoutSourceSHA(*previous))
+				s.SourceBodyDigest = &prevDigest
+			}
 		}
 		if *s.SourceRevision != revision || s.SourceCursor != nil {
-			return env.livePart(s, &s.SourceCursor, sourcePath, revision, source,
-				"プロジェクト指示が更新されたので、hook が今の全文を差し込みます",
-				"以前のものの代わりにこれに従ってください。", func() { s.SourceRevision = &revision })
+			nextBodyDigest := digest(withoutSourceSHA(source))
+			if s.SourceCursor == nil && s.SourceBodyDigest != nil && *s.SourceBodyDigest == nextBodyDigest {
+				s.SourceRevision = &revision
+			} else {
+				return env.livePart(s, &s.SourceCursor, sourcePath, revision, source,
+					"プロジェクト指示が更新されたので、hook が今の全文を差し込みます",
+					"以前のものの代わりにこれに従ってください。", func() {
+						s.SourceRevision = &revision
+						s.SourceBodyDigest = &nextBodyDigest
+					})
+			}
 		}
 	}
 
@@ -540,10 +580,29 @@ func (env environment) liveUpdates(event object, s *state, reading string) strin
 			continue
 		}
 		version := digest(body)
-		if seen == version && (s.MarkdownCursor == nil || s.MarkdownCursor.Path != path) {
+		seenDigest := strings.TrimPrefix(seen, notifiedPrefix)
+		if seenDigest == version && (s.MarkdownCursor == nil || s.MarkdownCursor.Path != path) {
 			continue
 		}
+		if filepath.Base(path) == "SKILL.md" && s.MarkdownCursor == nil {
+			rendered := renderSkill(body, path)
+			if prev := env.lookupSkillRendered(s, entry.key); prev != "" && prev == digest(rendered) {
+				entry.list.set(entry.key, version)
+				env.setSkillRendered(s, id, path, rendered)
+				env.publish(s)
+				continue
+			}
+		}
 		label := valueOr(plugins[id.plugin], "version", "不明")
+		if skillName, callable := env.callableSkillName(id, path, body, s); callable {
+			if s.MarkdownCursor != nil && s.MarkdownCursor.Path == path {
+				s.MarkdownCursor = nil
+			}
+			entry.list.set(entry.key, notifiedPrefix+version)
+			env.setSkillRendered(s, id, path, renderSkill(body, path))
+			env.publish(s)
+			return fmt.Sprintf("plugin「%s」がバージョン %v に更新され、skill「%s」の本文が変わりました。今の作業で使うときは Skill ツールで呼び直すか、%s を Read してください。", id.plugin, label, skillName, path)
+		}
 		heading := fmt.Sprintf("hook が plugin「%s」の現在のバージョン %v の Markdown を差し込みます", id.plugin, label)
 		detail := "前に読んだものの代わりに、これに従ってください。"
 		if filepath.Base(path) == "SKILL.md" {
@@ -616,7 +675,7 @@ func (env environment) preToolUse(event object) string {
 				s.SkillNotice = notice.key
 			}
 		}
-		context, changed := env.inject(s, t, activeReading)
+		context, changed := env.inject(s, t, activeReading, notice.key)
 		if changed {
 			env.publish(s)
 		}

@@ -55,6 +55,8 @@ func Run(args []string, input io.Reader, output io.Writer) int {
 		if text := extractInstructions(stringValue(event["prompt"])); text != nil {
 			editState(env.stateFile(), func(s *state) struct{} {
 				s.Instructions = text
+				bodyDigest := digest(withoutSourceSHA(*text))
+				s.SourceBodyDigest = &bodyDigest
 				return struct{}{}
 			})
 		}
@@ -240,12 +242,20 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 	roots[env.pluginRoot] = true
 
 	var files indexed[string]
-	for _, path := range s.Files.keys {
+	boundaries := env.countCompactBoundaries(event)
+	if boundaries >= 2 {
+		for _, path := range s.EpochReads {
+			files.set(env.identity(path), path)
+		}
+	} else {
+		for _, path := range s.Files.keys {
+			files.set(env.identity(path), path)
+		}
+	}
+	for _, path := range env.transcriptReadsInLastEpoch(event, roots) {
 		files.set(env.identity(path), path)
 	}
-	for _, path := range env.transcriptReads(event, roots, false, nil) {
-		files.set(env.identity(path), path)
-	}
+	s.EpochReads = nil
 	var sourceID identity
 	if source != nil {
 		sourceID = env.identity(realPath(*source, ""))
@@ -277,6 +287,9 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 
 	s.Sending, s.MarkdownCursor, s.SourceCursor, s.LiveSkills = nil, nil, nil, nil
 	s.SkillTranscriptRows, s.PendingSkills = nil, nil
+	if boundaries >= 2 {
+		s.Before = new(ledger)
+	}
 	for _, name := range s.After.keys {
 		s.Before.set(name, s.After.values[name])
 	}
@@ -288,6 +301,8 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 	body := ""
 	if text != nil {
 		body = *text
+		bodyDigest := digest(withoutSourceSHA(body))
+		s.SourceBodyDigest = &bodyDigest
 	}
 	if revision := sourceRevision(body); revision != "" {
 		s.SourceRevision = &revision
