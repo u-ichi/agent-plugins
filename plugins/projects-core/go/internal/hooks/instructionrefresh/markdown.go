@@ -120,6 +120,7 @@ func inPluginTrash(path string) bool {
 		return false
 	}
 	root := filepath.Join(realPath(filepath.Join(homeDirectory(), ".claude", "plugins"), ""), ".trash")
+	path = realPath(path, "")
 	return path == root || beneath(path, root)
 }
 
@@ -286,7 +287,7 @@ var skillPlaceholder = regexp.MustCompile(`\$ARGUMENTS(?:\[\p{Nd}+\])?|\$\p{Nd}+
 var skillExpansion = regexp.MustCompile(skillPlaceholder.String() + "|!`[^`]+`")
 var skillArguments = regexp.MustCompile(`(?:^|\n)ARGUMENTS: [^\n]*\z`)
 var sourceSHALine = regexp.MustCompile(`(?m)^(原文: [^@\s]+@)[0-9a-fA-F]{7,40}`)
-var disableModelInvocation = regexp.MustCompile(`(?mi)^[ \t]*disable-model-invocation[ \t]*:[ \t]*true[ \t]*(?:#.*)?$`)
+var disableModelInvocation = regexp.MustCompile(`(?mi)^[ \t]*disable-model-invocation[ \t]*:[ \t]*true[ \t]*(?:#.*)?\r?$`)
 var skillMetaField = regexp.MustCompile(`(?m)^[ \t]*(?:name|description)[ \t]*:`)
 
 const notifiedPrefix = "notified:"
@@ -346,6 +347,9 @@ func (env environment) pluginSkillName(id identity, path string) string {
 		}
 		if len(parts) >= 4 && parts[len(parts)-3] == "skills" && parts[len(parts)-2] != "" && parts[len(parts)-1] == "SKILL.md" {
 			plugin := generationSuffix.ReplaceAllString(parts[len(parts)-4], "")
+			if len(parts) == 7 && parts[0] == "cache" {
+				plugin = parts[2]
+			}
 			return plugin + ":" + parts[len(parts)-2]
 		}
 	}

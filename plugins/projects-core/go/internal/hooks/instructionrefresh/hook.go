@@ -179,29 +179,57 @@ func (env environment) currentInstructions(first *string) (*string, string) {
 	if used, _, _ := strings.Cut(sourceRevision(current), "@"); used != repo {
 		return first, instructions
 	}
+	body := withPlatformLine(line, current)
+	return &body, current
+}
+
+func withPlatformLine(line, current string) string {
 	body := strip(current)
 	if line != "" {
 		body = line + "\n\n" + body
 	}
-	return &body, current
+	return body
 }
 
 func (env environment) restoreInstructions(event object, part int) string {
 	if event["source"] != "compact" {
 		return ""
 	}
+	if part == 2 {
+		next, _ := editState(env.stateFile(), func(s *state) *string {
+			next := s.Continuation
+			s.Continuation = nil
+			return next
+		})
+		if next != nil {
+			return *next
+		}
+	}
 	text, source := registeredSource(env.stateFile())
 	if text == nil {
 		text = firstInstructions(event)
 	}
+	var parts []string
 	if part == 1 {
 		restored, ok := editState(env.stateFile(), func(s *state) *string {
-			return env.beginCompact(event, s, text, source)
+			body := env.beginCompact(event, s, text, source)
+			s.Continuation = new(string)
+			if body == nil {
+				return nil
+			}
+			parts = instructionParts(*body)
+			if len(parts) == 2 {
+				*s.Continuation = parts[1]
+			}
+			return body
 		})
 		if ok {
 			text = restored
-		} else if source == nil {
-			text, _ = env.currentInstructions(text)
+		} else {
+			parts = nil
+			if source == nil {
+				text, _ = env.currentInstructions(text)
+			}
 		}
 	} else if source == nil {
 		if text == nil {
@@ -212,7 +240,9 @@ func (env environment) restoreInstructions(event object, part int) string {
 	if text == nil || *text == "" {
 		return ""
 	}
-	parts := instructionParts(*text)
+	if parts == nil {
+		parts = instructionParts(*text)
+	}
 	if len(parts) == 0 && part == 1 {
 		path := env.stateFile()
 		if path == "" || os.MkdirAll(filepath.Dir(path), 0777) != nil {
@@ -281,10 +311,11 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 	reads := env.transcriptReads(event, roots, false, nil)
 	var files indexed[string]
 	active := s.Files.keys
-	if reads.boundaries >= 2 {
+	repeated := s.Compact != nil || reads.compacted
+	if repeated {
 		active = s.EpochReads
 	}
-	for _, path := range slices.Concat(active, reads.previous, reads.recent) {
+	for _, path := range slices.Concat(active, reads.recent) {
 		if !inPluginTrash(path) {
 			files.set(env.identity(path), path)
 		}
@@ -295,9 +326,9 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 		sourceID = env.identity(realPath(*source, ""))
 	}
 	s.Omitted = nil
-	if reads.boundaries >= 2 {
+	if repeated {
 		omitted := make(map[identity]bool)
-		for _, path := range slices.Concat(s.Files.keys, reads.older) {
+		for _, path := range slices.Concat(s.Files.keys, reads.previous) {
 			id := env.identity(path)
 			if _, active := files.values[id]; active || omitted[id] || id == sourceID || inPluginTrash(path) {
 				continue
@@ -335,7 +366,14 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 
 	s.Sending, s.MarkdownCursor, s.SourceCursor, s.LiveSkills = nil, nil, nil, nil
 	s.SkillTranscriptRows, s.PendingSkills = nil, nil
-	if reads.boundaries >= 2 {
+	if repeated {
+		for _, name := range s.Before.keys {
+			if short := shortName(name); short != name {
+				if _, used := s.After.values[short]; used {
+					s.After.set(name, nil)
+				}
+			}
+		}
 		s.Before = new(ledger)
 	}
 	for _, name := range s.After.keys {
@@ -355,9 +393,8 @@ func (env environment) beginCompact(event object, s *state, text, source *string
 		body = *text
 		bodyDigest := digest(withoutSourceSHA(instructions))
 		s.SourceBodyDigest = &bodyDigest
-		if revision := sourceRevision(instructions); revision != "" {
-			s.SourceRevision = &revision
-		}
+		revision := sourceRevision(instructions)
+		s.SourceRevision = &revision
 	}
 	var epoch [16]byte
 	rand.Read(epoch[:])

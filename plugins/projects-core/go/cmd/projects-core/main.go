@@ -230,7 +230,6 @@ func run(args []string) (int, error) {
 		if !reflectAfterInit {
 			return 0, nil
 		}
-		cmd = "reflect"
 	}
 	r, err := s.optional("repo")
 	if err != nil {
@@ -255,7 +254,7 @@ func run(args []string) (int, error) {
 	s.repoDir = repoDir
 	s.savedRepoDir = strings.TrimSpace(storedRepoDir)
 	switch cmd {
-	case "reflect":
+	case "init", "reflect":
 		msg, e := s.reflect()
 		if e != nil {
 			return failure(cmd, e)

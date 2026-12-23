@@ -125,6 +125,13 @@ class HookTests(unittest.TestCase):
         event = {"source": "compact", **overrides}
         return tuple(self.run_hook("SessionStart", hook, **event) for hook in (first, second))
 
+    def compact_rows(self, *rows, **event):
+        boundary = len(rows) - 1 - rows[::-1].index(BOUNDARY)
+        self.write_transcript(*rows[:boundary])
+        outputs = self.compact(**event)
+        self.write_transcript(*rows)
+        return outputs
+
     def write(self, path, content):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content.encode("utf-8"))
@@ -224,8 +231,7 @@ class HookTests(unittest.TestCase):
         self.write(account / "manifest.json", json.dumps({"plugins": [{"name": "example", "generation": 2}]}))
         name = "example:prune"
         self.post("Skill", {"skill": name}, {"content": f"Base directory for this skill: {old.parent}\nold skill"})
-        self.write_transcript(calls(name), BOUNDARY)
-        self.compact()
+        self.compact_rows(calls(name), BOUNDARY)
 
         args = {"file_path": str(current)}
         self.assertIsNone(self.pre("Read", tool_input=args))
@@ -236,7 +242,7 @@ class HookTests(unittest.TestCase):
         result = {"file": {"startLine": 1, "numLines": 1, "totalLines": 1, "content": "current skill"}}
         self.post("Read", args, result)
         self.assertIsNone(self.pre("Bash"))
-        self.compact()
+        self.compact_rows(calls(name), BOUNDARY, calls(name), BOUNDARY)
         self.assert_notice_for(self.pre("Bash"), name)
 
     def test_missing_skill_never_blocks_any_tool_even_when_read_path_differs(self):
@@ -245,8 +251,7 @@ class HookTests(unittest.TestCase):
         older = self.write(account / "example~g1/skills/prune/SKILL.md", "older generation body")
         name = "example:prune"
         self.post("Skill", {"skill": name}, {"content": f"Base directory for this skill: {base}\nskill body"})
-        self.write_transcript(calls(name), BOUNDARY)
-        self.compact()
+        self.compact_rows(calls(name), BOUNDARY)
 
         read_older = {"file_path": str(older)}
         notices = 0
@@ -263,8 +268,7 @@ class HookTests(unittest.TestCase):
         path = self.write(self.plugins / "example/skills/prune/SKILL.md", "skill body")
         name = "example:prune"
         self.post("Skill", {"skill": name}, {"content": f"Base directory for this skill: {path.parent}\nskill body"})
-        self.write_transcript(calls(name), BOUNDARY)
-        self.compact()
+        self.compact_rows(calls(name), BOUNDARY)
 
         args = {"command": f"cat {shlex.quote(str(path))}"}
         self.assertIsNone(self.pre("Bash", tool_input=args))
@@ -331,8 +335,7 @@ class HookTests(unittest.TestCase):
         self.env.update(INSTRUCTION_REFRESH_INSTRUCTIONS=config["instructions"],
                         INSTRUCTION_REFRESH_CONFIG=str(self.home / ".claude/instruction-refresh.json"),
                         INSTRUCTION_REFRESH_SKILLS="unrelated:*")
-        self.write_transcript(calls("prune"), BOUNDARY)
-        self.assertEqual(self.compact(), (None, None))
+        self.assertEqual(self.compact_rows(calls("prune"), BOUNDARY), (None, None))
         self.assert_notice_for(self.pre(), "prune")
 
     def test_only_eligible_whole_markdown_returns_with_current_text(self):
@@ -474,9 +477,9 @@ class HookTests(unittest.TestCase):
 
     def test_read_with_limit_or_offset_injects_its_pending_markdown(self):
         path = self.write(self.plugins / "guide.md", "first line\nsecond line")
-        self.post_read(path)
         for option in ("limit", "offset"):
             with self.subTest(option=option):
+                self.post_read(path)
                 self.compact()
                 context = self.pre("Read", tool_input={"file_path": str(path), option: 1})["additionalContext"]
                 self.assertIn("first line\nsecond line", context)
@@ -651,7 +654,7 @@ class HookTests(unittest.TestCase):
         self.assertIsNone(self.pre(REPLY))
 
     def test_subagent_hooks_neither_record_nor_restore(self):
-        self.write_transcript(user(instruction_block("instructions")), calls("prune"), BOUNDARY)
+        self.write_transcript(user(instruction_block("instructions")), calls("prune"))
         path = self.write(self.plugins / "subagent.md", "subagent note")
         self.assertEqual(self.compact(agent_id="a"), (None, None))
         self.assertIsNone(self.submit(instruction_block("subagent instructions"), agent_id="a"))
@@ -670,7 +673,7 @@ class HookTests(unittest.TestCase):
         sources = json.dumps({"instructions": {"path": str(path)}})
         self.write(self.state / "session.sources.json", sources)
         self.write(path, v2)
-        self.write_transcript(user(instruction_block(v1)), BOUNDARY)
+        self.write_transcript(user(instruction_block(v1)))
         configured = "".join((out or {}).get("additionalContext", "") for out in self.compact())
 
         del self.env["INSTRUCTION_REFRESH_STATE_DIR"]
@@ -691,18 +694,19 @@ class HookTests(unittest.TestCase):
         sources = self.write(self.state / "session.sources.json",
                              json.dumps({"instructions": {"path": str(instructions)}}))
         self.post_read(old)
-        self.write_transcript(user(instruction_block("first-row instructions")), BOUNDARY)
+        self.write_transcript(user(instruction_block("first-row instructions")))
         [group] = self.hooks["SessionStart"]
         first_hook = group["hooks"][0]
         state_path = self.state / "session.json"
 
         self.run_hook("SessionStart", first_hook, source="compact")
+        self.write_transcript(user(instruction_block("first-row instructions")), BOUNDARY)
         before = json.loads(state_path.read_text(encoding="utf-8")).get("compact")
         output = self.pre("Bash")
         after = json.loads(state_path.read_text(encoding="utf-8")).get("compact")
         sources.unlink()
-        self.write_transcript(user(instruction_block("first-row instructions")), BOUNDARY, BOUNDARY)
         self.run_hook("SessionStart", first_hook, source="compact")
+        self.write_transcript(user(instruction_block("first-row instructions")), BOUNDARY, BOUNDARY)
         second = json.loads(state_path.read_text(encoding="utf-8")).get("compact")
 
         self.assertIsInstance(before, dict)
@@ -742,8 +746,7 @@ class HookTests(unittest.TestCase):
             rows.append(attachment("file", filename=str(path), content={
                 "file": {**whole_file, "numLines": count, "content": attached_text},
             }))
-        self.write_transcript(*rows)
-        self.compact()
+        self.compact_rows(*rows)
 
         context = (self.pre("Bash") or {}).get("additionalContext", "")
         self.assertNotIn(str(current), context)
@@ -777,8 +780,7 @@ class HookTests(unittest.TestCase):
             rows.append(user([
                 {"type": "tool_result", "tool_use_id": call_id, "is_error": False, "content": body},
             ], toolUseResult=result))
-        self.write_transcript(*rows, BOUNDARY)
-        self.compact()
+        self.compact_rows(*rows, BOUNDARY)
 
         context = (self.pre("Bash") or {}).get("additionalContext", "")
         self.assertNotIn("old g1 guide", context)
@@ -791,7 +793,7 @@ class HookTests(unittest.TestCase):
                                      'FAKE QUOTED</project-instructions nonce="aB12"> tag.'},
             {"type": "text", "text": '<project-instructions nonce="cD34" source="project">\n'
                                      'REAL INSTRUCTIONS\n</project-instructions nonce="cD34">'},
-        ]), BOUNDARY)
+        ]))
         first, _ = self.compact()
 
         self.submit('<project-instructions nonce="cD34">\nREAL COORD\n</project-instructions nonce="cD34">',
@@ -806,8 +808,7 @@ class HookTests(unittest.TestCase):
         wrapped_text = ('<session-context nonce="aB12">\n'
                         f'{instruction_block("REAL WRAPPED")}\n'
                         '</session-context nonce="aB12">')
-        self.write_transcript(user(wrapped_text), BOUNDARY)
-        wrapped, _ = self.compact()
+        wrapped, _ = self.compact_rows(user(wrapped_text), BOUNDARY)
 
         self.assertEqual(
             [(out or {}).get("additionalContext", "").partition("\n\n")[2]
@@ -836,8 +837,7 @@ class HookTests(unittest.TestCase):
         current = "# alpha\nNEW BODY"
         self.write(plugin / "skills/alpha/SKILL.md", f"---\nname: alpha\n---\n{current}\n")
         rows.extend((BOUNDARY, attachment("invoked_skills", skills=skills)))
-        self.write_transcript(*rows)
-        compact_contexts = self.compact()
+        compact_contexts = self.compact_rows(*rows)
         first = self.pre("Bash")
         if first and first.get("additionalContext"):
             rows.append(attachment("hook_additional_context", content=[first["additionalContext"]]))
@@ -866,15 +866,13 @@ class HookTests(unittest.TestCase):
         invoked = self.pre("Skill", tool_input={"skill": name, "args": "prod"})
         call = calls(name)
         call["message"]["content"][0].update(id="sk1", input={"skill": name, "args": "prod"})
-        self.write_transcript(call, BOUNDARY, attachment("invoked_skills", skills=[{
+        compact = self.compact_rows(call, BOUNDARY, attachment("invoked_skills", skills=[{
             "name": name, "content": f"Base directory for this skill: {base}\n\nRun {base}/run.sh prod\n",
         }]))
-        compact = self.compact()
         reattached = self.pre("Bash")
 
         read = self.post_read(path)
-        self.write_transcript(call, BOUNDARY, BOUNDARY)
-        compact_without_attachment = self.compact()
+        compact_without_attachment = self.compact_rows(call, BOUNDARY, BOUNDARY)
         unreattached = self.pre("Bash")
         for output in (invoked, *compact, reattached, read, *compact_without_attachment, unreattached):
             self.assertNotIn("$ARGUMENTS", json.dumps(output))
@@ -911,6 +909,7 @@ class HookTests(unittest.TestCase):
         record = json.loads((self.state / "session.json").read_text())["compact"]
         self.assertEqual(record["delivered"][str(current)], hashlib.sha256(current.read_bytes()).hexdigest())
 
+        self.post_read(current)
         self.compact()
         self.post_read(old)
         record = json.loads((self.state / "session.json").read_text())["compact"]
@@ -922,8 +921,7 @@ class HookTests(unittest.TestCase):
         path = self.write(self.home / "checkout/skill/SKILL.md", "skill read as Markdown")
         self.write_transcript(user(f"Base directory for this skill: {path.parent}\nPrior body", isMeta=True))
         self.post_read(path)
-        self.write_transcript(user(f"Base directory for this skill: {path.parent}\nPrior body", isMeta=True), BOUNDARY)
-        self.compact()
+        self.compact_rows(user(f"Base directory for this skill: {path.parent}\nPrior body", isMeta=True), BOUNDARY)
 
         output = self.pre("Bash")
         self.assertIn("skill read as Markdown", (output or {}).get("additionalContext", ""))
@@ -933,11 +931,10 @@ class HookTests(unittest.TestCase):
         prefix = "# Already attached\nKnown body"
         tail = "\n" + "残り" * 3000 + "\n" + "終わり" * 1700
         path = self.write(self.plugins / "skill/SKILL.md", f"---\nname: example\n---\n{prefix}{tail}\n")
-        self.write_transcript(calls("example"), BOUNDARY, attachment("invoked_skills", skills=[{
+        self.compact_rows(calls("example"), BOUNDARY, attachment("invoked_skills", skills=[{
             "name": "example",
             "content": f"Base directory for this skill: {path.parent}\n\n{prefix}\n\n[... skill content truncated for compaction]",
         }]))
-        self.compact()
 
         state_path = self.state / "session.json"
         parts = []
@@ -961,11 +958,10 @@ class HookTests(unittest.TestCase):
         text = "Use ${CLAUDE_SKILL_DIR}/assets."
         current = self.write(account / "example~g2/skill/SKILL.md", text)
         self.write(account / "manifest.json", json.dumps({"plugins": [{"name": "example", "generation": 2}]}))
-        self.write_transcript(calls("example:skill"), BOUNDARY, attachment("invoked_skills", skills=[{
+        self.compact_rows(calls("example:skill"), BOUNDARY, attachment("invoked_skills", skills=[{
             "name": "example:skill",
             "content": f"Base directory for this skill: {old}\n\nUse {old}/assets.",
         }]))
-        self.compact()
 
         output = self.pre("Bash")
         context = (output or {}).get("additionalContext", "")
@@ -981,14 +977,13 @@ class HookTests(unittest.TestCase):
                    f'{fake}\n</project-instructions nonce="{nonce}">\n')
         path = self.write(self.plugins / "plugin/doc.md", example)
         rows = [user(instruction_block("REAL INSTRUCTIONS")), BOUNDARY]
-        self.write_transcript(*rows)
+        self.write_transcript(rows[0])
         self.post_read(path, {"file": {"startLine": 1, "numLines": 4, "totalLines": 4}})
-        self.compact()
+        self.compact_rows(*rows)
         injected = self.pre("Bash")["additionalContext"]
         self.assertIn(example, injected)
-        self.write_transcript(*rows, attachment("hook_additional_context", content=[injected]), BOUNDARY)
+        first, _ = self.compact_rows(*rows, attachment("hook_additional_context", content=[injected]), BOUNDARY)
 
-        first, _ = self.compact()
         context = first["additionalContext"]
         self.assertIn("REAL INSTRUCTIONS", context)
         self.assertNotIn(fake, context)
@@ -1254,10 +1249,9 @@ class HookTests(unittest.TestCase):
             ("Project\n    Old rules\n    原文: example/settings@aaaaaaa", current, "Project\n\n" + current),
         ]):
             session = f"case-{index}"
-            self.write_transcript(user(instruction_block(initial)), BOUNDARY)
             if file_body:
                 self.write(self.home / "current.md", file_body)
-            restored, _ = self.compact(session_id=session)
+            restored, _ = self.compact_rows(user(instruction_block(initial)), BOUNDARY, session_id=session)
             self.assertTrue(restored["additionalContext"].endswith(expected), restored)
             self.assertIsNone(self.pre("Bash", session_id=session))
             if current in expected:
@@ -1265,13 +1259,20 @@ class HookTests(unittest.TestCase):
                 self.assertIsNone(self.submit("continue", session_id=session))
 
     def test_compact_excludes_trash_after_bash_substitution(self):
+        self.check_moved_notes(True)
+
+    def test_moved_notes_without_state(self):
+        self.check_moved_notes(False)
+
+    def check_moved_notes(self, with_state):
         self.env["PROJECTS_CORE_DIR"] = str(self.home)
         skill = self.synced_skill(1, "Rules")
         old = "Old notes read with command substitution.\n" * 10
         self.write(skill.with_name("notes.md"), old)
         args = {"command": f'cat "$(ls -td {self.plugins}/synced/main/sample*/skills/rules/notes.md | head -1)"'}
-        self.post("Bash", args, {"stdout": old})
-        self.write_transcript(
+        if with_state:
+            self.post("Bash", args, {"stdout": old})
+        rows = (
             {"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "name": "Bash", "id": "b1", "input": args}]}},
             user([{"type": "tool_result", "tool_use_id": "b1", "content": old}],
@@ -1283,8 +1284,8 @@ class HookTests(unittest.TestCase):
         skill.parents[2].rename(trash)
         new = self.synced_skill(2, "Rules").with_name("notes.md")
         self.write(new, "Current notes")
-        self.compact()
-        context = self.pre("Bash")["additionalContext"]
+        self.compact_rows(*rows)
+        context = (self.pre("Bash") or {}).get("additionalContext", "")
         self.assertNotIn(".trash", context)
         self.assertNotIn(old, context)
         self.assertIn(str(new), context)
@@ -1297,9 +1298,8 @@ class HookTests(unittest.TestCase):
         self.write(self.state / "session.json", json.dumps({
             "files": {str(stale): None}, "before": {}, "after": {}, "skill_bases": [],
         }))
-        self.write_transcript(BOUNDARY)
         self.assertIsNone(self.pre("Bash"))
-        self.compact()
+        self.compact_rows(BOUNDARY)
         self.assertIsNone(self.pre("Bash"))
 
     def test_legacy_state_uses_last_delivered_revision_for_sha_only_updates(self):
@@ -1318,7 +1318,7 @@ class HookTests(unittest.TestCase):
         old_text = "The original notes were read in full.\n" * 12
         self.write(skill.with_name("notes.md"), old_text)
         cmd = f'cat "$(ls -td {self.plugins}/synced/main/sample*/skills/rules/notes.md | head -1)"'
-        self.write_transcript(
+        rows = (
             {"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "name": "Bash", "id": "b1", "input": {"command": cmd}}]}},
             user([{"type": "tool_result", "tool_use_id": "b1", "content": old_text}],
@@ -1329,7 +1329,7 @@ class HookTests(unittest.TestCase):
         new_text = "The updated notes should be restored.\n" * 12
         self.write(new, new_text)
 
-        self.compact()
+        self.compact_rows(*rows)
         out = self.pre("Bash")
         self.assertIsNotNone(out)
         self.assertIn(str(new), out["additionalContext"])
@@ -1370,6 +1370,210 @@ class HookTests(unittest.TestCase):
         self.assertIsNone(self.submit("next"))
         self.assertIsNone(self.pre("Bash"))
 
+    def test_epochs_without_transcript(self):
+        old = self.write(self.plugins / "epoch0.md", "previous guide")
+        current = self.write(self.plugins / "epoch1.md", "active guide")
+        self.post_read(old)
+        self.post("Skill", {"skill": "old:skill"})
+        self.compact()
+        self.pre("Bash")
+        self.post_read(current)
+        self.compact()
+        text = self.pre("Bash")["additionalContext"]
+        self.assertIn("active guide", text)
+        self.assertIn(str(old), text)
+        self.assertNotIn("previous guide", text)
+        self.assertNotIn("old:skill", text)
+
+    def read_rows(self, path, body):
+        return [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Read", "id": "r", "input": {"file_path": str(path)}}]}},
+            user([{"type": "tool_result", "tool_use_id": "r", "content": body}],
+                 toolUseResult={"file": {"startLine": 1, "numLines": 1, "totalLines": 1, "content": body}}),
+        ]
+
+    def test_omitted_once(self):
+        path = self.write(self.plugins / "epoch0.md", "abandoned guide")
+        rows = self.read_rows(path, "abandoned guide")
+        outputs = []
+        for _ in range(4):
+            rows.append(BOUNDARY)
+            self.compact_rows(*rows)
+            outputs.append((self.pre("Bash") or {}).get("additionalContext", ""))
+        self.assertEqual([str(path) in text for text in outputs], [True, True, False, False])
+        self.assertNotIn("abandoned guide", outputs[1])
+
+    def test_omitted_read_denied(self):
+        path = self.write(self.plugins / "old.md", "old guide")
+        rows = self.read_rows(path, "old guide")
+        self.compact_rows(*rows, BOUNDARY)
+        self.pre("Bash")
+        self.compact_rows(*rows, BOUNDARY, BOUNDARY)
+        self.assertIsNone(self.pre("Read", tool_input={"file_path": str(path)}))
+        text = (self.pre("Bash") or {}).get("additionalContext", "")
+        self.assertIn(str(path), text)
+        self.assertNotIn("old guide", text)
+
+    def test_pending_omitted_path_survives_denied_read(self):
+        path = self.write(self.plugins / "guide.md", "guide")
+        self.write(self.state / "session.json", json.dumps({
+            "files": {}, "before": {}, "after": {}, "skill_bases": [], "omitted": [str(path)],
+        }))
+        self.assertIsNone(self.pre("Read", tool_input={"file_path": str(path)}))
+        self.assertIn(str(path), (self.pre("Bash") or {}).get("additionalContext", ""))
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_removed_project(self):
+        self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
+        previous = "rollback\n原文: example/settings@aaaaaaa"
+        self.write(self.home / "repo", "example/settings\n")
+        self.write(self.home / "project-dir", "projects/example\n")
+        self.write(self.home / "previous.md", previous)
+        self.write(self.home / "current.md", "obsolete\n原文: example/settings@bbbbbbb")
+        out = subprocess.check_output([PLUGIN / "tools/projects-core", "init", "--remove"],
+                                      env=self.env, text=True)
+        self.assertIn("直前の指示: " + str(self.home / "previous.md"), out)
+        first, second = self.compact_rows(user(instruction_block(previous)), BOUNDARY)
+        self.assertTrue(first["additionalContext"].endswith(previous), first)
+        self.assertIsNone(second)
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_split_snapshot(self):
+        self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
+        row = user(instruction_block("initial\n原文: example/settings@aaaaaaa"))
+        self.write_transcript(row)
+        old = ("old text" * 12 + "\n") * 120 + "原文: example/settings@bbbbbbb"
+        new = ("new text" * 12 + "\n") * 120 + "原文: example/settings@ccccccc"
+        path = self.write(self.home / "current.md", old)
+        first, second = self.hooks["SessionStart"][0]["hooks"]
+        a = self.run_hook("SessionStart", first, source="compact")["additionalContext"]
+        self.write(path, new)
+        b = self.run_hook("SessionStart", second, source="compact")["additionalContext"]
+        self.write_transcript(row, BOUNDARY)
+        self.assertEqual(a.partition("\n\n")[2] + b.partition("\n\n")[2], old)
+        self.assertEqual("".join(self.pre("Bash")["additionalContext"].partition("\n\n")[2]
+                                 for _ in range(2)), new)
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_restored_instructions_after_state_loss(self):
+        self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
+        row = user(instruction_block("initial\n原文: example/settings@aaaaaaa"))
+        self.write(self.home / "current.md", "current\n原文: example/settings@bbbbbbb")
+        first, _ = self.compact_rows(row, BOUNDARY)
+        self.write_transcript(row, BOUNDARY, attachment("hook_additional_context",
+                                                       content=[first["additionalContext"]]))
+        (self.state / "session.json").unlink()
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_foreign_or_unmanaged_instructions(self):
+        self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
+        for initial in ("local", "initial\n原文: example/other@aaaaaaa"):
+            row = user(instruction_block(initial))
+            for phase in ("before", "after", "lost"):
+                with self.subTest(initial=initial, phase=phase):
+                    (self.state / "session.json").unlink(missing_ok=True)
+                    path = self.write(self.home / "current.md", "first\n原文: example/settings@bbbbbbb")
+                    self.write_transcript(row)
+                    if phase == "before":
+                        self.assertIsNone(self.pre("Bash"))
+                    else:
+                        self.compact_rows(row, BOUNDARY)
+                        if phase == "lost":
+                            (self.state / "session.json").unlink()
+                    self.write(path, "updated\n原文: example/settings@ccccccc")
+                    self.assertIsNone(self.pre("Bash"))
+
+    def test_notice_budget(self):
+        path = self.write(self.plugins / "long.md", "𐐀" * 6000)
+        for count in (1, 100, 800):
+            with self.subTest(count=count):
+                names = [f"sample:rules{i:03d}" for i in range(count)]
+                self.compact_rows(BOUNDARY, attached(*names), *self.read_rows(path, path.read_text()),
+                                  BOUNDARY, session_id=str(count))
+                parts = [(self.pre("Bash", session_id=str(count)) or {}).get("additionalContext", "")
+                         for _ in range(5)]
+                self.assertLessEqual(max(len(p.encode("utf-16-le")) // 2 for p in parts), 9000)
+                text = "".join(parts)
+                self.assertEqual(text.count("𐐀"), 6000)
+                self.assertTrue(all(text.count(name) == 1 for name in names))
+
+    def test_disabled_skills(self):
+        for case in ("crlf", "stale", "args"):
+            with self.subTest(case=case):
+                body = "---\nname: rules\ndisable-model-invocation: true\n---\nCurrent rules"
+                if case == "crlf":
+                    body = body.replace("\n", "\r\n")
+                if case == "args":
+                    body += " $ARGUMENTS"
+                path = self.synced_skill(1, body)
+                if case == "stale":
+                    self.compact_rows(calls("rules"), BOUNDARY, attachment("invoked_skills", skills=[{
+                        "name": "rules", "content": f"Base directory for this skill: {path.parent}\nOld"
+                    }]), session_id=case)
+                else:
+                    self.post_read(path, session_id=case)
+                    self.compact_rows(BOUNDARY, session_id=case)
+                text = self.pre("Bash", session_id=case)["additionalContext"]
+                self.assertNotIn("Skill ツール", text)
+                self.assertIn("Read" if case == "args" else "Current rules", text)
+                self.assertNotIn("$ARGUMENTS", text)
+
+    def test_live_disabled_skill_arguments(self):
+        path = self.synced_skill(1, "---\nname: rules\n---\nOld")
+        self.post_read(path)
+        new = self.synced_skill(2, "---\nname: rules\ndisable-model-invocation: true\n---\nNew $ARGUMENTS")
+        text = self.pre("Bash")["additionalContext"]
+        self.assertIn(str(new), text)
+        self.assertIn("Read", text)
+        self.assertNotIn("$ARGUMENTS", text)
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_cold_changed_skill_same_path(self):
+        path = self.synced_skill(1, "---\nname: rules\n---\nNew")
+        self.write_transcript(self.skill_call("s"), self.skill_body(path, "s", "Old"))
+        self.assertIn(str(path), (self.pre("Bash") or {}).get("additionalContext", ""))
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_cold_read_frontmatter(self):
+        path = self.synced_skill(1, "---\nname: rules\n---\nSame")
+        self.write_transcript(*self.read_rows(path, "---\nname: old\n---\nSame"))
+        self.assertIsNone(self.pre("Bash"))
+
+    def test_one_skill_notice(self):
+        body = "---\nname: rules\n---\nBody"
+        synced = self.synced_skill(1, body)
+        cached = self.write(self.plugins / "cache/store/sample/1.2.3/skills/rules/SKILL.md", body)
+        for tool in ("Bash", "ToolSearch", "Skill"):
+            with self.subTest(tool=tool):
+                path = cached if tool == "Bash" else synced
+                self.post_read(path, session_id=tool)
+                self.compact_rows(calls("sample:rules"), BOUNDARY, session_id=tool)
+                first = self.pre(tool, tool_input={"skill": "other"}, session_id=tool)
+                second = self.pre("Bash", session_id=tool)
+                text = "".join((out or {}).get("additionalContext", "") for out in (first, second))
+                self.assertIn("sample:rules", text)
+                self.assertEqual(text.count("Skill ツール"), 1)
+
+    def test_cache_skill_name(self):
+        path = self.write(self.plugins / "cache/store/sample/1.2.3/skills/rules/SKILL.md",
+                          "---\nname: rules\n---\nBody")
+        self.post_read(path)
+        self.compact_rows(BOUNDARY)
+        self.assertIn("sample:rules", self.pre("Bash")["additionalContext"])
+
+    def test_symlinked_home_trash(self):
+        link = self.home / "alias"
+        link.symlink_to(self.home)
+        self.env["HOME"] = str(link)
+        path = self.write(link / ".claude/plugins/.trash/old/guide.md", "obsolete")
+        state = self.write(self.state / "session.json", json.dumps({
+            "files": {str(path): None}, "before": {}, "after": {}, "skill_bases": [],
+        }))
+        self.compact_rows(BOUNDARY)
+        self.assertEqual(json.loads(state.read_text())["compact"]["pending"], [])
+        self.assertIsNone(self.pre("Bash"))
+
     def test_multi_compact_drops_markdown_and_skills_unused_in_previous_epoch(self):
         self.env.update(CLAUDE_CODE_PROJECTS_SESSION="1", PROJECTS_CORE_DIR=str(self.home))
         old_doc = self.write(self.plugins / "plugin/epoch0.md", "epoch 0 abandoned guide")
@@ -1391,8 +1595,7 @@ class HookTests(unittest.TestCase):
                  toolUseResult=read_meta),
             BOUNDARY,
         ]
-        self.write_transcript(*rows)
-        self.compact()
+        self.compact_rows(*rows)
         first_after_c1 = self.pre("Bash")["additionalContext"]
         self.assertIn("epoch 0 abandoned guide", first_after_c1)
         self.assertIn("old:skill", first_after_c1)
@@ -1408,8 +1611,7 @@ class HookTests(unittest.TestCase):
                  toolUseResult=read_meta),
             BOUNDARY,
         ])
-        self.write_transcript(*rows)
-        self.compact()
+        self.compact_rows(*rows)
         after_c2 = self.pre("Bash")["additionalContext"]
         self.assertIn("epoch 1 active guide", after_c2)
         self.assertIn("active:skill", after_c2)
@@ -1439,8 +1641,7 @@ class HookTests(unittest.TestCase):
 
         self.post_read(callable_old)
         self.post_read(noncallable_old)
-        self.write_transcript(BOUNDARY)
-        self.compact()
+        self.compact_rows(BOUNDARY)
 
         post_compact = self.pre("Bash")["additionalContext"]
         self.assertIn("toolkit:review", post_compact)

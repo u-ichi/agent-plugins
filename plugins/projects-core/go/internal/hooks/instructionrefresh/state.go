@@ -178,6 +178,7 @@ type state struct {
 	After               *ledger           `json:"after"`
 	SkillBases          []string          `json:"skill_bases"`
 	Instructions        *string           `json:"instructions,omitempty"`
+	Continuation        *string           `json:"continuation,omitempty"`
 	SkillPaths          map[string]string `json:"skill_paths,omitempty"`
 	SkillReads          []string          `json:"skill_reads,omitempty"`
 	SkillNotice         []string          `json:"skill_notice,omitempty"`

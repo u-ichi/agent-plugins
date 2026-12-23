@@ -33,4 +33,4 @@ jobs:
       - name: Check template
         working-directory: ${{ runner.temp }}/template
         run: |
-          "$RUNNER_TEMP/projects-core" instruction-size
+          "$RUNNER_TEMP/projects-core" verify

@@ -127,6 +127,20 @@ func (f fixture) cli(code int, input string, args ...string) string {
 	return string(out)
 }
 
+func TestInitReflectFetchFailure(t *testing.T) {
+	f := setup(t)
+	wrapper := f.root + "/bin/git"
+	put(t, wrapper, strings.Replace(read(t, wrapper), `case "$1" in`, `if [ "$1" = fetch ] && [ -f "$PROJECTS_CORE_DIR/project-dir" ]; then
+    exit 1
+fi
+case "$1" in`, 1))
+	f.cli(1, "", "init", "--reflect", "--repo", repoName, "--project", leaf)
+	equal(t, read(t, f.state+"/project-dir"), leaf+"\n")
+	if out := f.cli(0, "", "reflect"); !strings.HasPrefix(out, "失敗:") {
+		t.Fatal(out)
+	}
+}
+
 func (f fixture) init(project string) {
 	f.t.Helper()
 	f.cli(0, "", "init", "--repo", repoName, "--project", project)
