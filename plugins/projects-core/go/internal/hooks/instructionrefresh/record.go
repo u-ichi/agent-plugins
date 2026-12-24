@@ -160,6 +160,9 @@ func recordBash(command, stdout, cat, cwd string, roots map[string]bool, syncedC
 	}
 	for root := range roots {
 		filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.IsDir() && inPluginTrash(path) {
+				return filepath.SkipDir
+			}
 			if err == nil && !entry.IsDir() && strings.HasSuffix(entry.Name(), ".md") {
 				if path := realPath(path, ""); markdownPath(path, roots) {
 					candidates[path] = true
@@ -236,6 +239,7 @@ func (env environment) markDelivered(s *state, path string, shown any, skillBody
 
 func (env environment) rememberDelivery(s *state, path, version string, skill bool) {
 	id := env.identity(path)
+	s.Omitted = slices.DeleteFunc(s.Omitted, func(key string) bool { return env.identity(key) == id })
 	liveSkill := skill && version != "" && env.projects && id.account != ""
 	if liveSkill && s.LiveSkills == nil {
 		s.LiveSkills = new(ledger)
@@ -263,6 +267,11 @@ func (env environment) rememberDelivery(s *state, path, version string, skill bo
 			}
 		}
 		list.set(path, version)
+	}
+	if filepath.Base(path) == "SKILL.md" && version != "" && !strings.HasPrefix(version, notifiedPrefix) {
+		if raw, ok := readText(path); ok {
+			env.setSkillRendered(s, id, path, renderSkill(raw, path))
+		}
 	}
 	env.publish(s)
 }
@@ -359,6 +368,7 @@ func (env environment) recordMarkdown(event object, s *state, tool string, args,
 		id := env.identity(path)
 		if (isFile(path) || hasContent) && (s.Compact == nil || env.projects && id.account != "" ||
 			realPath(currentMarkdown(id, path, manifests), "") == path) {
+			addEpochRead(s, path)
 			env.markDelivered(s, path, file["content"], nil)
 		}
 		return
@@ -373,6 +383,7 @@ func (env environment) recordMarkdown(event object, s *state, tool string, args,
 		if s.Compact != nil && filepath.Base(cat) == "SKILL.md" {
 			addSkillRead(s, cat)
 			if realPath(currentMarkdown(env.identity(cat), cat, manifests), "") == cat {
+				addEpochRead(s, cat)
 				env.markDelivered(s, cat, stdout, nil)
 			}
 			return
@@ -383,7 +394,14 @@ func (env environment) recordMarkdown(event object, s *state, tool string, args,
 		if path == cat {
 			shown = stdout
 		}
+		addEpochRead(s, path)
 		env.markDelivered(s, path, shown, nil)
+	}
+}
+
+func addEpochRead(s *state, path string) {
+	if s.Compact != nil && !slices.Contains(s.EpochReads, path) {
+		s.EpochReads = append(s.EpochReads, path)
 	}
 }
 

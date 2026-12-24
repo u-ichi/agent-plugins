@@ -147,8 +147,8 @@ func TestLiveUpdateRecoversIsMetaSkillEvenAfterRecoveredReads(t *testing.T) {
 	}
 
 	first := runHook("UserPromptSubmit")
-	if !strings.Contains(first, "新本文") || !strings.Contains(first, newSkill) {
-		t.Fatalf("expected updated skill injection, got %q", first)
+	if !strings.Contains(first, "coordinator-rules") || !strings.Contains(first, "Skill") || !strings.Contains(first, newSkill) || strings.Contains(first, "新本文") {
+		t.Fatalf("expected one-line skill update notice without full body, got %q", first)
 	}
 	if second := runHook("UserPromptSubmit"); second != "" {
 		t.Fatalf("expected no duplicate injection, got %q", second)

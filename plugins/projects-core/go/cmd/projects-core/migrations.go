@@ -135,7 +135,7 @@ func detectSchemaV2ClaudeInstructions(ctx configCheckContext) (string, string, b
 	}
 	action := "(1) 設定リポジトリのルートおよび `projects/` 配下の `AGENTS.md` を確認し、Claude Projects 専用ルールを他エージェントと分けたい箇所があれば同じ階層の `AGENTS.claude.md` へ分離する（分離が不要な場合は `AGENTS.md` のままで構いません）。" +
 		"(2) 設定リポジトリのルートに `projects-core.json`（内容: `{\"schemaVersion\": 2}`）を追加する PR を作成して `main` へ merge する。" +
-		"(3) PR 作成前に `projects-core instruction-size` と `projects-core check-config` を実行し、16,000 文字上限と移行項目に問題が無いことを確認する。"
+		"(3) PR 作成前に `projects-core verify` を実行し、16,000 文字上限と移行項目に問題が無いことを確認する。"
 	return reason, action, true, nil
 }
 
