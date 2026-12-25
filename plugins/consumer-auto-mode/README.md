@@ -165,6 +165,8 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 
 拒否理由が `Auto mode could not evaluate this action` で始まる場合や `Classifier unavailable` を含む場合は再判定しません。判定が `defer` の場合や設定の取得、判定、承認の保存に失敗した場合は再試行を促しません。
 
+規則を読み取れない場合や再判定、承認の保存に失敗した場合は、同じセッションの次の `PreToolUse` が `additionalContext` でツール名、エラー、ログの場所を Claude に1回だけ知らせます。通知は許可の判定を変えません。エラーのない `defer` では通知しません。
+
 | 環境変数 | 用途 |
 |---|---|
 | `CONSUMER_AUTO_MODE_ALWAYS` | `1` でクラウド以外でも auto mode の判定を有効にする |
@@ -182,6 +184,7 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 `${XDG_STATE_HOME:-$HOME/.local/state}/consumer-auto-mode/` に次のファイルを保存します。
 
 - `approvals/<session_id>.jsonl` にツール名、照合用のハッシュ、作成時刻、有効期限、規則を記録します。
+- `notices/<session_id>.jsonl` に未通知のエラーを保存します。次の `PreToolUse` が読み取って削除します。
 - `decisions.jsonl` に再判定と承認の使用を記録します。各行には hook 名、時刻、ツール名、ツール入力の先頭300文字、判定、規則、理由、所要時間、エラーが入ります。再判定の行の `rule_files` に規則ファイルのパスを読み取った順に記録します。`prompt_chars` は `claude -p` に渡したシステムプロンプトと入力 JSON の合計文字数です。`PreToolUse` では0です。このログの書き込みに失敗しても判定は変わりません。
 
 ### 制約

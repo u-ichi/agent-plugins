@@ -497,6 +497,86 @@ func runRequest(t *testing.T, event string, req request) string {
 	return out.String()
 }
 
+func TestFailureNotice(t *testing.T) {
+	for _, name := range []string{"failure", "missing", "defer", "approved", "parallel", "other-session"} {
+		t.Run(name, func(t *testing.T) {
+			dir := setupClaude(t)
+			req := request{Mode: "auto", Session: "test", Reason: "denied", Tool: "Bash", Input: json.RawMessage(`{"command":"go test"}`)}
+			if name == "approved" && runRequest(t, "permission-denied", req) == "" {
+				t.Fatal("missing retry")
+			}
+			t.Setenv("CASE", "failure")
+			switch name {
+			case "missing":
+				t.Setenv(prefix+"FILE", filepath.Join(dir, "missing.json"))
+			case "defer":
+				t.Setenv("CASE", "defer")
+			}
+			if got := runRequest(t, "permission-denied", req); got != "" {
+				t.Fatalf("unexpected retry: %s", got)
+			}
+			if name != "approved" {
+				req.Tool = "Read"
+				req.Input = json.RawMessage(`{"file_path":"file"}`)
+			}
+			if name == "other-session" {
+				other := req
+				other.Session = "other"
+				if got := runRequest(t, "pre-tool-use", other); got != "" {
+					t.Fatalf("notice leaked: %s", got)
+				}
+			}
+			pre := func() string { return runRequest(t, "pre-tool-use", req) }
+			var got string
+			if name == "parallel" {
+				results := make(chan string, 2)
+				for range 2 {
+					go func() { results <- pre() }()
+				}
+				got = <-results + <-results
+			} else {
+				got = pre()
+			}
+			if name == "defer" {
+				if got != "" {
+					t.Fatalf("unexpected notice: %s", got)
+				}
+				return
+			}
+			var result struct{ HookSpecificOutput map[string]string }
+			if err := json.Unmarshal([]byte(got), &result); err != nil {
+				t.Fatalf("PreToolUse output %q: %v", got, err)
+			}
+			out := result.HookSpecificOutput
+			decision, present := out["permissionDecision"]
+			if out["hookEventName"] != "PreToolUse" || present != (name == "approved") || (present && decision != "allow") {
+				t.Fatal(got)
+			}
+			log := filepath.Join(dir, "consumer-auto-mode", "decisions.jsonl")
+			msg := out["additionalContext"]
+			want := []string{"Bash", log, "Tell the user"}
+			if name == "missing" {
+				data, err := os.ReadFile(log)
+				var entry struct{ Error string }
+				if err != nil || json.Unmarshal(data, &entry) != nil || !strings.Contains(entry.Error, "no rules found") || strings.Contains(msg, "Changing") {
+					t.Fatalf("log: %s (%v), notice: %s", data, err, msg)
+				}
+				want = append(want, entry.Error)
+			} else {
+				want = append(want, "claude -p: exit status 1", "rules were not applied", "Changing the rules will not help")
+			}
+			for _, s := range want {
+				if !strings.Contains(msg, s) {
+					t.Errorf("missing %q in %q", s, msg)
+				}
+			}
+			if got := pre(); got != "" {
+				t.Fatalf("duplicate: %s", got)
+			}
+		})
+	}
+}
+
 func TestClassifierIsolation(t *testing.T) {
 	dir := setupClaude(t)
 	repo := filepath.Join(dir, "repo")
