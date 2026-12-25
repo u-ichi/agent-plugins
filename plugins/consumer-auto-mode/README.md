@@ -135,9 +135,11 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 
 1. `CONSUMER_AUTO_MODE_FILE` があれば指定したファイルだけを読みます。
 2. 指定がなければ、設定リポジトリの `plugins/<自分の plugin>/consumer-auto-mode/settings.json` の同期先を読みます。設定ディレクトリの `plugins/synced/<account>/` で有効な plugin の現行世代を探します。`manifest.json` があればその `plugins` に従い、`generation` が省略、`null`、1のいずれかなら `<name>/`、2以上なら `<name>~g<N>/` を使います。
-3. どの plugin にも規則がなければ設定ディレクトリの `settings.json` を読みます。`"autoMode": {}` は規則なしとして扱います。
+3. どの plugin にも規則がなければ設定ディレクトリの `settings.json` を読みます。`autoMode` がない場合、`"autoMode": {}` の場合、`"autoMode": {"allow": []}` のように空の配列しかない場合は規則なしとして扱います。
 
 どの設定ファイルでも `autoMode` と同じ階層に `consumerAutoModeJudge` を指定できます。値は判定コマンドの実行ファイルのパスです。相対パスはその設定ファイルがあるディレクトリから解決します。
+
+判定コマンドだけを指定する plugin も使えます。どの plugin にも規則がない場合は、その判定コマンドに設定ディレクトリの `settings.json` から読み取った規則を渡します。
 
 ```json
 {
@@ -197,6 +199,10 @@ export TRACEPARENT=00-<32桁の16進数>-<16桁の16進数>-0[01] TRACESTATE=<�
 
 拒否理由が `Auto mode could not evaluate this action` で始まる場合や `Classifier unavailable` を含む場合は再判定しません。判定が `defer` の場合や設定の取得、判定、承認の保存に失敗した場合は再試行を促しません。
 
+再判定の対象なのに規則が1つもない場合は、設定ファイルがないときも `no rules found` を記録して通知します。設定の読み取り、再判定、承認の保存に失敗した場合も通知します。設定ファイルを読めない場合はファイル名と原因も伝えます。エラーのない `defer` では通知しません。
+
+サブエージェントの操作で起きた失敗も、同じセッションの親の次の `PreToolUse` が `additionalContext` でツール名、エラー、ログの場所を Claude に1回だけ知らせます。同じ通知文は1つにまとめます。サブエージェントの `PreToolUse` は通知を受け取らず、承認は通常どおり照合します。通知は許可の判定を変えません。
+
 | 環境変数 | 用途 |
 |---|---|
 | `CONSUMER_AUTO_MODE_ALWAYS` | `1` でクラウド以外でも auto mode の判定を有効にする |
@@ -214,6 +220,7 @@ export TRACEPARENT=00-<32桁の16進数>-<16桁の16進数>-0[01] TRACESTATE=<�
 `${XDG_STATE_HOME:-$HOME/.local/state}/consumer-auto-mode/` に次のファイルを保存します。
 
 - `approvals/<session_id>.jsonl` にツール名、照合用のハッシュ、作成時刻、有効期限、規則を記録します。
+- `notices/<session_id>.jsonl` に未通知のエラーを保存します。親の次の `PreToolUse`（`agent_id` なし）が読み取って削除します。
 - `decisions.jsonl` に再判定と承認の使用を記録します。各行には hook 名、時刻、ツール名、ツール入力の先頭300文字、判定、規則、理由、所要時間、エラーが入ります。再判定の行の `rule_files` に規則ファイルのパスを読み取った順に記録します。`judge` は判定コマンドです。判定に失敗すると `error` に標準エラーの末尾を最大200文字記録します。`prompt_chars` は判定の指示と入力 JSON の合計文字数です。`PreToolUse` では0です。このログの書き込みに失敗しても判定は変わりません。
 
 ### 制約

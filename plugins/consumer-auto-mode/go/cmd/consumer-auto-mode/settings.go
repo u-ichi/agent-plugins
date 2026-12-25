@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,6 +43,9 @@ func readAutoMode() (autoModeConfig, error) {
 	for _, plugin := range plugins {
 		path := filepath.Join(plugin.dir, "consumer-auto-mode", "settings.json")
 		part, err := readConfig(path)
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
 			return autoModeConfig{}, err
 		}
@@ -65,7 +69,15 @@ func readAutoMode() (autoModeConfig, error) {
 		}
 		return cfg, nil
 	}
-	return readConfig(filepath.Join(dir, "settings.json"))
+	home, err := readConfig(filepath.Join(dir, "settings.json"))
+	if os.IsNotExist(err) {
+		return cfg, nil
+	}
+	if cfg.judge != "" {
+		home.judge = cfg.judge
+		home.files = append(cfg.files, home.files...)
+	}
+	return home, err
 }
 
 func (combined settings) appendRules(rules settings) {
@@ -127,14 +139,23 @@ func syncedPlugins(root string) ([]syncedPlugin, error) {
 }
 
 func currentGenerations(dir string) (map[string]int, error) {
-	current := map[string]int{}
-	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	path := filepath.Join(dir, "manifest.json")
+	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return directoryGenerations(dir)
 	}
 	if err != nil {
 		return nil, err
 	}
+	current, err := parseManifest(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return current, nil
+}
+
+func parseManifest(data []byte) (map[string]int, error) {
+	current := map[string]int{}
 	var manifest struct {
 		Plugins []struct {
 			Name       string          `json:"name"`
@@ -201,7 +222,7 @@ func directoryGenerations(dir string) (map[string]int, error) {
 			}
 		}
 		if current[name] != 0 {
-			return nil, errors.New("ambiguous plugin generation")
+			return nil, fmt.Errorf("%s: ambiguous plugin generation", folder)
 		}
 		current[name] = generation
 	}
@@ -211,12 +232,18 @@ func directoryGenerations(dir string) (map[string]int, error) {
 func readConfig(path string) (autoModeConfig, error) {
 	var cfg autoModeConfig
 	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return cfg, nil
-	}
 	if err != nil {
 		return cfg, err
 	}
+	cfg, err = parseConfig(path, data)
+	if err != nil {
+		return autoModeConfig{files: []string{path}}, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+func parseConfig(path string, data []byte) (autoModeConfig, error) {
+	var cfg autoModeConfig
 	file := struct {
 		AutoMode map[string]json.RawMessage `json:"autoMode"`
 		Judge    json.RawMessage            `json:"consumerAutoModeJudge"`
@@ -236,12 +263,14 @@ func readConfig(path string) (autoModeConfig, error) {
 		if !filepath.IsAbs(judge) {
 			judge = filepath.Join(filepath.Dir(path), judge)
 		}
-		cfg.judge, err = filepath.Abs(judge)
+		absolute, err := filepath.Abs(judge)
 		if err != nil {
 			return cfg, err
 		}
+		cfg.judge = absolute
 	}
 	cfg.rules = settings{}
+	hasRules := false
 	for _, key := range ruleLists {
 		raw, ok := file.AutoMode[key]
 		if !ok {
@@ -258,7 +287,11 @@ func readConfig(path string) (autoModeConfig, error) {
 				return cfg, errors.New("invalid rule")
 			}
 			cfg.rules[key][i] = text
+			hasRules = true
 		}
+	}
+	if !hasRules {
+		cfg.rules = nil
 	}
 	return cfg, nil
 }
