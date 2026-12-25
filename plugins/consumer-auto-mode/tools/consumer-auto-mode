@@ -19,23 +19,14 @@ if [ "${1:-}" = --source-hash ]; then
   exit
 fi
 
-has_settings() {
-  if [ -n "${CONSUMER_AUTO_MODE_FILE:-}" ]; then
-    [ -f "$CONSUMER_AUTO_MODE_FILE" ] && [ -r "$CONSUMER_AUTO_MODE_FILE" ]
-    return
-  fi
-  config=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-  [ -d "$config/plugins/synced" ] || { [ -f "$config/settings.json" ] && [ -r "$config/settings.json" ]; }
-}
-
 [ -n "${HOME:-}" ] || exit 0
 [ "${CONSUMER_AUTO_MODE_CHILD:-}" != 1 ] || exit 0
 case "${2:-}" in
   permission-denied)
-    [ "${CLAUDE_CODE_REMOTE:-}" = true ] || [ "${CONSUMER_AUTO_MODE_ALWAYS:-}" = 1 ] || exit 0
-    has_settings || exit 0 ;;
+    [ "${CLAUDE_CODE_REMOTE:-}" = true ] || [ "${CONSUMER_AUTO_MODE_ALWAYS:-}" = 1 ] || exit 0 ;;
   pre-tool-use)
-    [ -d "${XDG_STATE_HOME:-$HOME/.local/state}/$name/approvals" ] || exit 0 ;;
+    state="${XDG_STATE_HOME:-$HOME/.local/state}/$name"
+    [ -d "$state/approvals" ] || [ -d "$state/notices" ] || exit 0 ;;
   *) exit 0 ;;
 esac
 exec 2>/dev/null

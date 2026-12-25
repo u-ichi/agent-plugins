@@ -79,7 +79,7 @@ func writeSettings(t *testing.T, path, body string) {
 }
 
 func TestSyncedRules(t *testing.T) {
-	for _, source := range []string{"manifest", "no-manifest", "no-defaults", "no-auto-mode", "empty", "symlinks", "invalid", "override", "missing-override"} {
+	for _, source := range []string{"manifest", "no-manifest", "no-defaults", "no-auto-mode", "empty", "empty-lists", "symlinks", "invalid", "override", "missing-override"} {
 		t.Run(source, func(t *testing.T) {
 			dir := setupClaude(t)
 			config := filepath.Join(dir, ".claude")
@@ -123,10 +123,12 @@ func TestSyncedRules(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-			case "no-auto-mode", "empty":
+			case "no-auto-mode", "empty", "empty-lists":
 				body := `{"other":true}`
 				if source == "empty" {
 					body = `{"autoMode":{}}`
+				} else if source == "empty-lists" {
+					body = `{"autoMode":{"allow":[]}}`
 				}
 				writeSettings(t, path("alpha~g2"), body)
 				files = []string{filepath.Join(config, "settings.json")}
@@ -495,6 +497,129 @@ func runRequest(t *testing.T, event string, req request) string {
 	var out bytes.Buffer
 	hook(event, bytes.NewReader(data), &out)
 	return out.String()
+}
+
+func TestSubagentNotice(t *testing.T) {
+	setupClaude(t)
+	child := func(event string) string {
+		var out bytes.Buffer
+		hook(event, strings.NewReader(`{"permission_mode":"auto","session_id":"test","agent_id":"child","reason":"denied","tool_name":"Bash","tool_input":{"command":"go test"}}`), &out)
+		return out.String()
+	}
+	t.Setenv("CASE", "failure")
+	if got := child("permission-denied"); got != "" {
+		t.Fatal(got)
+	}
+	t.Setenv("CASE", "allow")
+	if child("permission-denied") == "" {
+		t.Fatal("missing retry")
+	}
+	if got := child("pre-tool-use"); !strings.Contains(got, `"permissionDecision":"allow"`) || strings.Contains(got, "additionalContext") {
+		t.Fatalf("subagent retry: %s", got)
+	}
+	parent := request{Mode: "auto", Session: "test", Tool: "Read", Input: json.RawMessage(`{}`)}
+	if got := runRequest(t, "pre-tool-use", parent); !strings.Contains(got, "claude -p: exit status 1") {
+		t.Fatalf("parent notice: %s", got)
+	}
+	if got := runRequest(t, "pre-tool-use", parent); got != "" {
+		t.Fatalf("duplicate: %s", got)
+	}
+}
+
+func TestRepeatedNotices(t *testing.T) {
+	setupClaude(t)
+	t.Setenv("CASE", "failure")
+	req := request{Mode: "auto", Session: "test", Reason: "denied", Input: json.RawMessage(`{}`)}
+	for _, tool := range []string{"Read", "Write", "Read"} {
+		req.Tool = tool
+		runRequest(t, "permission-denied", req)
+	}
+	got := runRequest(t, "pre-tool-use", req)
+	for _, tool := range []string{"Read", "Write"} {
+		if strings.Count(got, tool+": claude -p: exit status 1") != 1 {
+			t.Fatalf("expected one notice per tool: %s", got)
+		}
+	}
+}
+
+func TestFailureNotice(t *testing.T) {
+	for _, name := range []string{"failure", "missing", "defer", "approved", "parallel", "other-session"} {
+		t.Run(name, func(t *testing.T) {
+			dir := setupClaude(t)
+			req := request{Mode: "auto", Session: "test", Reason: "denied", Tool: "Bash", Input: json.RawMessage(`{"command":"go test"}`)}
+			if name == "approved" && runRequest(t, "permission-denied", req) == "" {
+				t.Fatal("missing retry")
+			}
+			t.Setenv("CASE", "failure")
+			switch name {
+			case "missing":
+				writeSettings(t, filepath.Join(dir, ".claude", "settings.json"), `{"autoMode":{}}`)
+			case "defer":
+				t.Setenv("CASE", "defer")
+			}
+			if got := runRequest(t, "permission-denied", req); got != "" {
+				t.Fatalf("unexpected retry: %s", got)
+			}
+			if name != "approved" {
+				req.Tool = "Read"
+				req.Input = json.RawMessage(`{"file_path":"file"}`)
+			}
+			if name == "other-session" {
+				other := req
+				other.Session = "other"
+				if got := runRequest(t, "pre-tool-use", other); got != "" {
+					t.Fatalf("notice leaked: %s", got)
+				}
+			}
+			pre := func() string { return runRequest(t, "pre-tool-use", req) }
+			var got string
+			if name == "parallel" {
+				results := make(chan string, 2)
+				for range 2 {
+					go func() { results <- pre() }()
+				}
+				got = <-results + <-results
+			} else {
+				got = pre()
+			}
+			if name == "defer" {
+				if got != "" {
+					t.Fatalf("unexpected notice: %s", got)
+				}
+				return
+			}
+			var result struct{ HookSpecificOutput map[string]string }
+			if err := json.Unmarshal([]byte(got), &result); err != nil {
+				t.Fatalf("PreToolUse output %q: %v", got, err)
+			}
+			out := result.HookSpecificOutput
+			decision, present := out["permissionDecision"]
+			if out["hookEventName"] != "PreToolUse" || present != (name == "approved") || (present && decision != "allow") {
+				t.Fatal(got)
+			}
+			log := filepath.Join(dir, "consumer-auto-mode", "decisions.jsonl")
+			msg := out["additionalContext"]
+			want := []string{"Bash", log, "Tell the user"}
+			if name == "missing" {
+				data, err := os.ReadFile(log)
+				var entry struct{ Error string }
+				if err != nil || json.Unmarshal(data, &entry) != nil || !strings.Contains(entry.Error, "no rules found") || strings.Contains(msg, "Changing") {
+					t.Fatalf("log: %s (%v), notice: %s", data, err, msg)
+				}
+				want = append(want, entry.Error)
+			} else {
+				want = append(want, "claude -p: exit status 1", "rules were not applied", "Changing the rules will not help")
+			}
+			for _, s := range want {
+				if !strings.Contains(msg, s) {
+					t.Errorf("missing %q in %q", s, msg)
+				}
+			}
+			if got := pre(); got != "" {
+				t.Fatalf("duplicate: %s", got)
+			}
+		})
+	}
 }
 
 func TestClassifierIsolation(t *testing.T) {

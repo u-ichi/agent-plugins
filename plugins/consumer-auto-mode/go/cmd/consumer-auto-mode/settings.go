@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,32 +16,37 @@ type settings map[string][]string
 
 var ruleLists = [...]string{"environment", "allow", "soft_deny", "hard_deny"}
 
-func readAutoMode() (settings, []string) {
+func readAutoMode() (settings, []string, error) {
 	if path := os.Getenv(prefix + "FILE"); path != "" {
-		rules, _ := readRules(path)
-		return rules, []string{path}
+		rules, err := readRules(path)
+		return rules, []string{path}, err
 	}
 	dir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if dir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, nil
+			return nil, nil, err
 		}
 		dir = filepath.Join(home, ".claude")
 	}
 	plugins, err := syncedPlugins(filepath.Join(dir, "plugins", "synced"))
 	if err != nil {
-		return nil, nil
+		return nil, nil, err
 	}
 	combined := settings{}
 	var paths []string
+	var emptyFiles []string
 	for _, plugin := range plugins {
 		path := filepath.Join(plugin.dir, "consumer-auto-mode", "settings.json")
 		rules, err := readRules(path)
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
-			return nil, nil
+			return nil, nil, err
 		}
 		if len(rules) == 0 {
+			emptyFiles = append(emptyFiles, path)
 			continue
 		}
 		paths = append(paths, path)
@@ -52,11 +58,16 @@ func readAutoMode() (settings, []string) {
 				combined[key] = append([]string{"$defaults"}, combined[key]...)
 			}
 		}
-		return combined, paths
+		return combined, paths, nil
 	}
 	path := filepath.Join(dir, "settings.json")
-	rules, _ := readRules(path)
-	return rules, []string{path}
+	rules, err := readRules(path)
+	if os.IsNotExist(err) {
+		if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
+			return nil, emptyFiles, nil
+		}
+	}
+	return rules, []string{path}, err
 }
 
 func (combined settings) appendRules(rules settings) {
@@ -118,14 +129,23 @@ func syncedPlugins(root string) ([]syncedPlugin, error) {
 }
 
 func currentGenerations(dir string) (map[string]int, error) {
-	current := map[string]int{}
-	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	path := filepath.Join(dir, "manifest.json")
+	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return directoryGenerations(dir)
 	}
 	if err != nil {
 		return nil, err
 	}
+	current, err := parseManifest(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return current, nil
+}
+
+func parseManifest(data []byte) (map[string]int, error) {
+	current := map[string]int{}
 	var manifest struct {
 		Plugins []struct {
 			Name       string          `json:"name"`
@@ -192,7 +212,7 @@ func directoryGenerations(dir string) (map[string]int, error) {
 			}
 		}
 		if current[name] != 0 {
-			return nil, errors.New("ambiguous plugin generation")
+			return nil, fmt.Errorf("%s: ambiguous plugin generation", folder)
 		}
 		current[name] = generation
 	}
@@ -201,12 +221,17 @@ func directoryGenerations(dir string) (map[string]int, error) {
 
 func readRules(path string) (settings, error) {
 	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
+	rules, err := parseRules(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return rules, nil
+}
+
+func parseRules(data []byte) (settings, error) {
 	file := struct {
 		AutoMode map[string]json.RawMessage `json:"autoMode"`
 	}{AutoMode: make(map[string]json.RawMessage)}
@@ -217,6 +242,7 @@ func readRules(path string) (settings, error) {
 		return nil, errors.New("null autoMode")
 	}
 	rules := settings{}
+	hasRules := false
 	for _, key := range ruleLists {
 		raw, ok := file.AutoMode[key]
 		if !ok {
@@ -233,7 +259,11 @@ func readRules(path string) (settings, error) {
 				return nil, errors.New("invalid rule")
 			}
 			rules[key][i] = text
+			hasRules = true
 		}
+	}
+	if !hasRules {
+		return nil, nil
 	}
 	return rules, nil
 }
