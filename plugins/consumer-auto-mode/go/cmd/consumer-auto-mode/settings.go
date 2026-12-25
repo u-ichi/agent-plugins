@@ -242,6 +242,7 @@ func parseRules(data []byte) (settings, error) {
 		return nil, errors.New("null autoMode")
 	}
 	rules := settings{}
+	hasRules := false
 	for _, key := range ruleLists {
 		raw, ok := file.AutoMode[key]
 		if !ok {
@@ -258,7 +259,11 @@ func parseRules(data []byte) (settings, error) {
 				return nil, errors.New("invalid rule")
 			}
 			rules[key][i] = text
+			hasRules = true
 		}
+	}
+	if !hasRules {
+		return nil, nil
 	}
 	return rules, nil
 }

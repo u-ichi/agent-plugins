@@ -32,33 +32,36 @@ func TestLauncherFailureNotice(t *testing.T) {
 		}
 		return string(out)
 	}
-	for _, name := range []string{"failure", "missing", "invalid", "unreadable", "unconfigured"} {
+	for _, name := range []string{"failure", "missing", "invalid", "unreadable", "unconfigured", "no-auto-mode", "empty-lists"} {
 		t.Run(name, func(t *testing.T) {
 			state := t.TempDir()
 			t.Setenv("XDG_STATE_HOME", state)
+			t.Setenv("CLAUDE_CONFIG_DIR", state)
 			path := filepath.Join(state, "settings.json")
-			want := "claude -p: exit status 1"
+			want := "no rules found"
 			switch name {
 			case "failure":
+				t.Setenv("CLAUDE_CONFIG_DIR", "")
 				t.Setenv("CASE", "failure")
+				want = "claude -p: exit status 1"
 			case "missing":
 				t.Setenv(prefix+"FILE", path)
 				want = path + ": no such file or directory"
 			case "invalid":
-				t.Setenv("CLAUDE_CONFIG_DIR", state)
 				writeSettings(t, path, `{"autoMode":`)
 				want = path + ": unexpected end of JSON input"
 			case "unreadable":
-				t.Setenv("CLAUDE_CONFIG_DIR", state)
 				if err := os.Mkdir(path, 0700); err != nil {
 					t.Fatal(err)
 				}
 				want = path + ": is a directory"
 			case "unconfigured":
-				t.Setenv("CLAUDE_CONFIG_DIR", state)
-				if err := os.MkdirAll(filepath.Join(state, "plugins", "synced"), 0700); err != nil {
-					t.Fatal(err)
-				}
+				t.Setenv("CLAUDE_CODE_REMOTE", "")
+				t.Setenv(prefix+"ALWAYS", "1")
+			case "no-auto-mode":
+				writeSettings(t, path, `{}`)
+			case "empty-lists":
+				writeSettings(t, path, `{"autoMode":{"allow":[],"soft_deny":[]}}`)
 			}
 			if got := run(t, "permission-denied"); got != "" {
 				t.Fatalf("unexpected retry: %s", got)
@@ -67,12 +70,6 @@ func TestLauncherFailureNotice(t *testing.T) {
 				t.Fatal("expected no approvals directory")
 			}
 			data, err := os.ReadFile(filepath.Join(stateDir(), "decisions.jsonl"))
-			if name == "unconfigured" {
-				if !os.IsNotExist(err) || run(t, "pre-tool-use") != "" {
-					t.Fatal("unexpected activity without settings")
-				}
-				return
-			}
 			var entry struct{ Error string }
 			if err != nil || json.Unmarshal(data, &entry) != nil || !strings.Contains(entry.Error, want) {
 				t.Fatalf("log %s (%v), want %q", data, err, want)
@@ -124,11 +121,6 @@ printf '%s\n' '#!/bin/sh' 'echo "{}"' > "$2"`,
 	t.Setenv("BUILD", "fail")
 	cfg := filepath.Join(dir, "config")
 	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
-	run("")
-	if _, err := os.Stat(filepath.Join(dir, "attempts")); !os.IsNotExist(err) {
-		t.Error("download without settings")
-	}
-	writeSettings(t, filepath.Join(cfg, "plugins/synced/.account/example~g2/consumer-auto-mode/settings.json"), `{"autoMode":{"allow":["test"]}}`)
 	run("")
 	run("")
 	attempts, err := os.ReadFile(filepath.Join(dir, "attempts"))

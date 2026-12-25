@@ -23,6 +23,7 @@ const prefix = "CONSUMER_AUTO_MODE_"
 type request struct {
 	Cwd        string          `json:"cwd"`
 	Session    string          `json:"session_id"`
+	AgentID    json.RawMessage `json:"agent_id,omitempty"`
 	Reason     string          `json:"reason"`
 	Mode       string          `json:"permission_mode"`
 	Transcript string          `json:"transcript_path"`
@@ -64,8 +65,10 @@ func hook(event string, in io.Reader, out io.Writer) {
 	switch event {
 	case "pre-tool-use":
 		output := map[string]string{}
-		if msg := takeNotices(filepath.Join(dir, "notices", req.Session+".jsonl")); msg != "" {
-			output["additionalContext"] = msg
+		if req.AgentID == nil {
+			if msg := takeNotices(filepath.Join(dir, "notices", req.Session+".jsonl")); msg != "" {
+				output["additionalContext"] = msg
+			}
 		}
 		if a := matchingApproval(path, req); a != nil {
 			record(dir, "PreToolUse", start, req, verdict{Decision: "allow", Rule: a.Rule, Reason: "matched approval"}, 0, nil, nil)
@@ -108,9 +111,6 @@ func permissionDenied(dir, path string, start time.Time, req request, out io.Wri
 		return
 	}
 	rules, files, err := readAutoMode()
-	if err == nil && len(files) == 0 {
-		return
-	}
 	var v verdict
 	var chars int
 	if err == nil {
@@ -169,7 +169,7 @@ func takeNotices(path string) string {
 	var messages []string
 	for line := range bytes.Lines(data) {
 		var msg string
-		if json.Unmarshal(line, &msg) == nil {
+		if json.Unmarshal(line, &msg) == nil && !slices.Contains(messages, msg) {
 			messages = append(messages, msg)
 		}
 	}
