@@ -107,8 +107,15 @@ func permissionDenied(dir, path string, start time.Time, req request, out io.Wri
 	if hash == "" {
 		return
 	}
-	rules, files := readAutoMode()
-	v, chars, err := classify(req, rules)
+	rules, files, err := readAutoMode()
+	if err == nil && len(files) == 0 {
+		return
+	}
+	var v verdict
+	var chars int
+	if err == nil {
+		v, chars, err = classify(req, rules)
+	}
 	if err == nil && v.Decision == "allow" {
 		err = approve(path, req.Tool, hash, v.Rule)
 	}

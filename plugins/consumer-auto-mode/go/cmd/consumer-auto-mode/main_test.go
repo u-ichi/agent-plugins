@@ -508,7 +508,7 @@ func TestFailureNotice(t *testing.T) {
 			t.Setenv("CASE", "failure")
 			switch name {
 			case "missing":
-				t.Setenv(prefix+"FILE", filepath.Join(dir, "missing.json"))
+				writeSettings(t, filepath.Join(dir, ".claude", "settings.json"), `{"autoMode":{}}`)
 			case "defer":
 				t.Setenv("CASE", "defer")
 			}
