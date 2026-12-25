@@ -53,25 +53,26 @@ sequenceDiagram
     participant M as Claude Code
     participant C as classifier
     participant PD as PermissionDenied hook
-    participant J as 判定モデル (claude -p)
+    participant J as 判定コマンド
     participant S as セッション別の承認記録
     participant PT as PreToolUse hook
 
     M->>C: ツール呼び出し
     C-->>M: 拒否（最初の拒否は取り消されない）
     M->>PD: PermissionDenied 発火（auto mode かつ CLAUDE_CODE_REMOTE=true）
-    PD->>J: 拒否理由・規則・会話・cwd・ツール名と入力を渡す
+    Note over PD,J: consumerAutoModeJudge の指定がなければ claude -p
+    PD->>J: 指定時は標準入力に instructions・schema・input を渡す
+    J-->>PD: 標準出力から decision・rule・reason を読む
     alt 判定が allow
-        J-->>PD: allow
+        Note over PD,S: Bash は description と先頭の TRACEPARENT・TRACESTATE の export 1つを除く
         PD->>S: 承認を記録（ツール名・SHA-256・有効期限）
         PD-->>M: retry: true を返す
         Note over M: 再試行するかはモデルが決める
         M->>PT: 同じツール呼び出しを再試行
-        PT->>S: ツール名・SHA-256・有効期限を照合
+        PT->>S: 同じ条件でツール名・SHA-256・有効期限を照合
         S-->>PT: 一致（承認を1件削除）
         PT-->>M: permissionDecision: "allow" を返す（claude は呼ばない）
     else 判定が defer または失敗
-        J-->>PD: defer または失敗
         PD-->>M: 再試行を促さない
     end
 ```
@@ -96,9 +97,9 @@ flowchart TD
         ENV["1. CONSUMER_AUTO_MODE_FILE<br/>指定があればこのファイルだけを読む"]
         SYNC["2. plugins/synced/ 配下の有効な plugin<br/>現行世代の consumer-auto-mode/settings.json を辞書順で連結"]
         USER["3. 設定ディレクトリの settings.json<br/>どの plugin にも規則がない場合に読む"]
-        PICK["優先順で1経路から autoMode を読む"]
+        PICK["優先順で1経路から autoMode と<br/>consumerAutoModeJudge を読む"]
         DEF["claude auto-mode defaults --label<br/>拒否理由の角括弧ラベルで既定の規則を取得"]
-        JUDGE["PermissionDenied hook が<br/>user_rules と settings を判定モデルへ渡す"]
+        JUDGE["PermissionDenied hook が<br/>user_rules と settings を判定コマンドへ渡す"]
 
         ENV --> PICK
         SYNC --> PICK
@@ -136,6 +137,17 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 2. 指定がなければ、設定リポジトリの `plugins/<自分の plugin>/consumer-auto-mode/settings.json` の同期先を読みます。設定ディレクトリの `plugins/synced/<account>/` で有効な plugin の現行世代を探します。`manifest.json` があればその `plugins` に従い、`generation` が省略、`null`、1のいずれかなら `<name>/`、2以上なら `<name>~g<N>/` を使います。
 3. どの plugin にも規則がなければ設定ディレクトリの `settings.json` を読みます。`"autoMode": {}` は規則なしとして扱います。
 
+どの設定ファイルでも `autoMode` と同じ階層に `consumerAutoModeJudge` を指定できます。値は判定コマンドの実行ファイルのパスです。相対パスはその設定ファイルがあるディレクトリから解決します。
+
+```json
+{
+  "autoMode": {"allow": ["Run unit tests"]},
+  "consumerAutoModeJudge": "./judge"
+}
+```
+
+指定がなければ `claude -p` を使います。複数の有効な plugin が指定すると、判定を `defer` にして `decisions.jsonl` の `error` に理由を記録します。判定コマンドは会話やツール入力を受け取り、操作を許可できます。設定ファイルと実行ファイルの両方を確認してください。
+
 `manifest.json` がない場合は `consumer-auto-mode/settings.json` がある世代だけを探します。同じ plugin の複数の世代にこのファイルがある場合は再判定しません。`manifest.json` の形式が不正な場合や `"autoMode": null` の場合も再判定しません。
 
 有効なすべての plugin から `environment`、`allow`、`soft_deny`、`hard_deny` をそれぞれ plugin 名の辞書順で連結します。各リストの `"$defaults"` は最初の1つだけを残します。plugin の規則は既定の規則に追加するため、連結後の `allow`、`soft_deny`、`hard_deny` に `"$defaults"` がなければ各リストの先頭に補います。ほかの人が作った plugin も許可規則を追加できるので、信頼できる plugin だけを有効にしてください。
@@ -151,11 +163,25 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 
 ## 拒否から再試行まで
 
-1. classifier がツール呼び出しを拒否すると `PermissionDenied` hook が動きます。`permission_mode` が `auto` で `CLAUDE_CODE_REMOTE=true` のときに、拒否理由、規則、会話、元の作業ディレクトリ、ツール名と入力を判定モデルに渡します。判定用の `claude -p` は空の一時ディレクトリで `--safe-mode` を付け、ツールを無効にして起動します。
+1. classifier がツール呼び出しを拒否すると `PermissionDenied` hook が動きます。`permission_mode` が `auto` で `CLAUDE_CODE_REMOTE=true` のときに、空の一時ディレクトリで `CONSUMER_AUTO_MODE_CHILD=1` を設定して判定コマンドを起動します。`consumerAutoModeJudge` で指定したコマンドには引数を渡しません。指定がなければ `claude -p` に `--safe-mode` を付け、ツールを無効にして起動します。
 2. 判定が `allow` ならセッション別に承認を記録し、`retry: true` でモデルに再試行できると伝えます。最初の拒否は取り消されません。再試行するかはモデルが決めます。
 3. モデルが再試行すると `PreToolUse` hook が同じセッションの承認を照合します。auto mode でツール名と入力が一致し、有効期限内なら承認を1件削除して `permissionDecision: "allow"` を返します。この照合では `claude` を呼びません。
 
-照合には `cwd` とツール入力の JSON をキー順にそろえた SHA-256 を使います。`Bash` では `description` だけを除きます。作業ディレクトリ、サンドボックスの設定、バックグラウンド実行の指定、タイムアウトなどが変わると承認は使えません。
+指定した判定コマンドの標準入力には次の項目を持つ JSON オブジェクトを渡します。
+
+- `instructions` は判定の指示を記した文字列です。
+- `schema` は判定結果の JSON Schema オブジェクトです。
+- `input` は `claude -p` の標準入力と同じ JSON オブジェクトです。`reason`、`settings`、`user_rules`、`conversation`、`cwd`、`tool_name`、`tool_input` を含みます。
+
+標準出力には `{"decision":"allow","rule":"Run unit tests","reason":"requested"}` のように JSON オブジェクトを1つだけ返してください。全項目が文字列で、`decision` は `allow` または `defer` です。項目の過不足、不正な JSON、終了コードが0以外の場合、時間切れは `defer` として扱います。
+
+照合には `cwd` とツール入力の JSON をキー順にそろえた SHA-256 を使います。`Bash` では拒否時と再試行時のそれぞれで `description` と `command` の先頭にある次の形式の `export` を1つだけ除きます。
+
+```text
+export TRACEPARENT=00-<32桁の16進数>-<16桁の16進数>-0[01] TRACESTATE=<値>; <コマンド>
+```
+
+`0[01]` は `00` または `01` です。`TRACESTATE` の値は半角英数字と `_.:,=@/+-` のみで1文字以上とし、末尾のセミコロン直後の半角スペース1つまでを除きます。片方にしかこの `export` がなくても照合できます。残りのコマンドが1文字でも違う場合や、作業ディレクトリ、サンドボックスの設定、バックグラウンド実行の指定、タイムアウトなどが変わる場合は承認を使えません。
 
 判定モデルには `environment` を考慮し、`allow` の規則と会話中の明示的な依頼が拒否理由に明確に優先するときだけ承認するよう指示します。`hard_deny` に該当する場合は承認せず、`soft_deny` に該当する場合は `allow` に明確な例外を求めます。
 
@@ -182,13 +208,13 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 `${XDG_STATE_HOME:-$HOME/.local/state}/consumer-auto-mode/` に次のファイルを保存します。
 
 - `approvals/<session_id>.jsonl` にツール名、照合用のハッシュ、作成時刻、有効期限、規則を記録します。
-- `decisions.jsonl` に再判定と承認の使用を記録します。各行には hook 名、時刻、ツール名、ツール入力の先頭300文字、判定、規則、理由、所要時間、エラーが入ります。再判定の行の `rule_files` に規則ファイルのパスを読み取った順に記録します。`prompt_chars` は `claude -p` に渡したシステムプロンプトと入力 JSON の合計文字数です。`PreToolUse` では0です。このログの書き込みに失敗しても判定は変わりません。
+- `decisions.jsonl` に再判定と承認の使用を記録します。各行には hook 名、時刻、ツール名、ツール入力の先頭300文字、判定、規則、理由、所要時間、エラーが入ります。再判定の行の `rule_files` に規則ファイルのパスを読み取った順に記録します。`judge` は判定コマンドです。判定に失敗すると `error` に標準エラーの末尾を最大200文字記録します。`prompt_chars` は判定の指示と入力 JSON の合計文字数です。`PreToolUse` では0です。このログの書き込みに失敗しても判定は変わりません。
 
 ### 制約
 
 - 判定のたびにモデルの利用量が増えます。設定、会話、ツール入力をモデルに送信し、入力の一部をローカルに保存するため、機密情報を扱う環境では使用を避けてください。
 - Claude Code 本体の classifier とは別のモデル判定です。会話やツール入力に含まれる指示などの影響で、意図しない操作を許可する可能性があります。人の確認が必須の環境では有効にしないでください。
-- `claude auto-mode defaults --label` と `claude -p` が使える環境が必要です。ランチャーは GitHub Releases のバイナリを `SHA256SUMS` と照合し、取得や照合に失敗した場合はローカルでビルドします。
+- 拒否理由にラベルがある場合は判定コマンドを指定しても `claude auto-mode defaults --label` が必要です。ランチャーは GitHub Releases のバイナリを `SHA256SUMS` と照合し、取得や照合に失敗した場合はローカルでビルドします。
 
 ## 外し方
 
