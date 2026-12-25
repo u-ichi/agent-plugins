@@ -148,6 +148,8 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 
 指定がなければ `claude -p` を使います。複数の有効な plugin が指定すると、判定を `defer` にして `decisions.jsonl` の `error` に理由を記録します。判定コマンドは会話やツール入力を受け取り、操作を許可できます。設定ファイルと実行ファイルの両方を確認してください。
 
+`consumerAutoModeJudge` を指定した場合は、その判定コマンドが判定に使うモデルを決めます。`CONSUMER_AUTO_MODE_MODEL` は `claude -p` を使うときだけ有効です。
+
 `manifest.json` がない場合は `consumer-auto-mode/settings.json` がある世代だけを探します。同じ plugin の複数の世代にこのファイルがある場合は再判定しません。`manifest.json` の形式が不正な場合や `"autoMode": null` の場合も再判定しません。
 
 有効なすべての plugin から `environment`、`allow`、`soft_deny`、`hard_deny` をそれぞれ plugin 名の辞書順で連結します。各リストの `"$defaults"` は最初の1つだけを残します。plugin の規則は既定の規則に追加するため、連結後の `allow`、`soft_deny`、`hard_deny` に `"$defaults"` がなければ各リストの先頭に補います。ほかの人が作った plugin も許可規則を追加できるので、信頼できる plugin だけを有効にしてください。
@@ -183,7 +185,11 @@ export TRACEPARENT=00-<32桁の16進数>-<16桁の16進数>-0[01] TRACESTATE=<�
 
 `0[01]` は `00` または `01` です。`TRACESTATE` の値は半角英数字と `_.:,=@/+-` のみで1文字以上とし、末尾のセミコロン直後の半角スペース1つまでを除きます。片方にしかこの `export` がなくても照合できます。残りのコマンドが1文字でも違う場合や、作業ディレクトリ、サンドボックスの設定、バックグラウンド実行の指定、タイムアウトなどが変わる場合は承認を使えません。
 
-判定モデルには `environment` を考慮し、`allow` の規則と会話中の明示的な依頼が拒否理由に明確に優先するときだけ承認するよう指示します。`hard_deny` に該当する場合は承認せず、`soft_deny` に該当する場合は `allow` に明確な例外を求めます。
+判定コマンドに渡す `Bash` の `tool_input` からも、同じ形式の `export` を先頭から1つだけ除きます。ほかの変数の `export` と `description` は判定に渡します。
+
+判定モデルには、利用者の `allow` の規則に該当する操作は会話中の依頼がなくても許可するよう指示します。該当する規則が1つあれば、既定の `soft_deny` と拒否理由より優先します。別の事例に対する範囲の狭い規則があっても、その許可の範囲は変わりません。
+
+連結したコマンドは1つずつ判定します。`allow` の規則にも利用者の直接の依頼にも該当しない操作が1つでもあれば、全体を `defer` にします。`environment` を考慮しても `hard_deny` に該当する場合や判断に迷う場合も `defer` にします。
 
 会話は `type` が `user` で `origin.kind` が `human` の発言だけを対象にします。`origin` がない行、`isMeta`、`isSidechain`、`isCompactSummary` が真の行、`sourceToolAssistantUUID` がある行、`tool_result` を含む行は除外します。`<local-command-stdout>` や `<system-reminder>` などのシステムタグで始まる行を含む発言も除外します。
 
@@ -195,7 +201,7 @@ export TRACEPARENT=00-<32桁の16進数>-<16桁の16進数>-0[01] TRACESTATE=<�
 |---|---|
 | `CONSUMER_AUTO_MODE_ALWAYS` | `1` でクラウド以外でも auto mode の判定を有効にする |
 | `CONSUMER_AUTO_MODE_FILE` | ユーザー設定ファイルのパスを指定する |
-| `CONSUMER_AUTO_MODE_MODEL` | 判定モデル。デフォルトは `haiku` |
+| `CONSUMER_AUTO_MODE_MODEL` | `claude -p` で使う判定モデル。デフォルトは `haiku` |
 | `CONSUMER_AUTO_MODE_TRANSCRIPT_CHARS` | 判定に渡すユーザーの発言の合計上限。デフォルトは4,000文字 |
 | `CONSUMER_AUTO_MODE_TIMEOUT` | 判定の制限時間を秒単位で指定する。デフォルトは60秒。hook 全体の上限は90秒 |
 | `CONSUMER_AUTO_MODE_CLAUDE` | Claude Code の実行ファイル。デフォルトは `claude` |

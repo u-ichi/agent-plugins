@@ -546,7 +546,11 @@ esac
 				response = `{"decision":"allow","rule":null,"reason":""}`
 			}
 			t.Setenv("RESPONSE", response)
-			req := request{Mode: "auto", Session: "test", Reason: "[Git Destructive]", Tool: "Bash", Input: json.RawMessage(`{"command":"go test"}`)}
+			wantInput := json.RawMessage(`{"command":"export FOO=x; go test"}`)
+			req := request{Mode: "auto", Session: "test", Reason: "[Git Destructive]", Tool: "Bash", Input: wantInput}
+			if name == "file" {
+				req.Input = json.RawMessage(`{"command":"export TRACEPARENT=00-0123456789abcdef0123456789abcdef-0123456789abcdef-01 TRACESTATE=key=one; export FOO=x; go test"}`)
+			}
 			out := runRequest(t, "permission-denied", req)
 			log, err := os.ReadFile(filepath.Join(dir, "consumer-auto-mode/decisions.jsonl"))
 			var entry struct{ Judge, Decision, Error string }
@@ -577,7 +581,7 @@ esac
 			}
 			data, err := os.ReadFile(filepath.Join(dir, "input"))
 			if err != nil || json.Unmarshal(data, &body) != nil || body.Instructions != instructions || body.Schema.Type != "object" ||
-				!bytes.Equal(body.Input.Tool, req.Input) || !slices.Equal(body.Input.Rules["allow"], []string{"test"}) {
+				!bytes.Equal(body.Input.Tool, wantInput) || !slices.Equal(body.Input.Rules["allow"], []string{"test"}) {
 				t.Fatalf("input %s: %v", data, err)
 			}
 		})
