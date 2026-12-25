@@ -622,6 +622,136 @@ func TestFailureNotice(t *testing.T) {
 	}
 }
 
+func TestJudge(t *testing.T) {
+	const allow = `{"decision":"allow","rule":"test","reason":"requested"}`
+	const config = `{"autoMode":{"allow":["test"]},"consumerAutoModeJudge":"judge"}`
+	for _, name := range []string{"file", "home", "plugin", "judge-only", "conflict", "invalid", "extra", "null", "failure", "timeout"} {
+		t.Run(name, func(t *testing.T) {
+			dir := setupClaude(t)
+			path := filepath.Join(dir, ".claude/settings.json")
+			switch name {
+			case "file":
+				t.Chdir(dir)
+				t.Setenv(prefix+"FILE", "config/rules.json")
+				path = filepath.Join(dir, "config/rules.json")
+			case "plugin", "judge-only", "conflict":
+				root := filepath.Join(dir, ".claude/plugins/synced/account")
+				path = filepath.Join(root, "alpha/consumer-auto-mode/settings.json")
+				if name == "conflict" {
+					writeSettings(t, filepath.Join(root, "beta/consumer-auto-mode/settings.json"), config)
+				}
+			}
+			if name == "judge-only" {
+				writeSettings(t, path, `{"consumerAutoModeJudge":"judge"}`)
+				writeSettings(t, filepath.Join(dir, ".claude/settings.json"), `{"autoMode":{"allow":["test"]}}`)
+			} else {
+				writeSettings(t, path, config)
+			}
+			judge := filepath.Join(filepath.Dir(path), "judge")
+			const script = `#!/bin/sh
+set -eu
+[ "$#" = 0 ] && [ "$CONSUMER_AUTO_MODE_CHILD" = 1 ] && [ -z "$(ls -A)" ] || exit 2
+cat > "$HOME/input"
+printf %s "$DIAGNOSTIC" >&2
+printf %s "$RESPONSE"
+case "$CASE" in
+  timeout) exec sleep 10 ;;
+  failure) exit 3 ;;
+esac
+`
+			if err := os.WriteFile(judge, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(prefix+"TIMEOUT", "1")
+			t.Setenv("CASE", name)
+			tail := strings.Repeat("末", 200)
+			t.Setenv("DIAGNOSTIC", "discard"+tail)
+			response := allow
+			switch name {
+			case "invalid":
+				response += " garbage"
+			case "extra":
+				response = `{"decision":"allow","rule":"","reason":"","other":""}`
+			case "null":
+				response = `{"decision":"allow","rule":null,"reason":""}`
+			}
+			t.Setenv("RESPONSE", response)
+			wantInput := json.RawMessage(`{"command":"export FOO=x; go test"}`)
+			req := request{Mode: "auto", Session: "test", Reason: "[Git Destructive]", Tool: "Bash", Input: wantInput}
+			if name == "file" {
+				req.Input = json.RawMessage(`{"command":"export TRACEPARENT=00-0123456789abcdef0123456789abcdef-0123456789abcdef-01 TRACESTATE=key=one; export FOO=x; go test"}`)
+			}
+			out := runRequest(t, "permission-denied", req)
+			log, err := os.ReadFile(filepath.Join(dir, "consumer-auto-mode/decisions.jsonl"))
+			var entry struct{ Judge, Decision, Error string }
+			if err != nil || json.Unmarshal(log, &entry) != nil {
+				t.Fatalf("log %s: %v", log, err)
+			}
+			want := name == "home" || name == "plugin" || name == "file" || name == "judge-only"
+			retry := runRequest(t, "pre-tool-use", req)
+			if strings.Contains(out, `"retry":true`) != want || strings.Contains(retry, `"permissionDecision":"allow"`) != want {
+				t.Fatalf("denial %q retry %q", out, retry)
+			}
+			if !want {
+				var result struct{ HookSpecificOutput map[string]string }
+				if json.Unmarshal([]byte(retry), &result) != nil || entry.Error == "" || !strings.Contains(result.HookSpecificOutput["additionalContext"], entry.Error) {
+					t.Fatalf("missing notice for %q: %s", entry.Error, retry)
+				}
+				if got := runRequest(t, "pre-tool-use", req); got != "" {
+					t.Fatalf("duplicate notice: %s", got)
+				}
+			}
+			if name == "conflict" {
+				if entry.Decision != "defer" || !strings.Contains(entry.Error, "multiple plugins") {
+					t.Fatal(string(log))
+				}
+				return
+			}
+			if entry.Judge != judge || (!want && (entry.Decision != "defer" || !strings.HasSuffix(entry.Error, tail) || strings.Contains(entry.Error, "discard"))) {
+				t.Fatal(string(log))
+			}
+			var body struct {
+				Instructions string
+				Schema       struct{ Type string }
+				Input        struct {
+					Tool  json.RawMessage `json:"tool_input"`
+					Rules settings        `json:"user_rules"`
+				}
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "input"))
+			if err != nil || json.Unmarshal(data, &body) != nil || body.Instructions != instructions || body.Schema.Type != "object" ||
+				!bytes.Equal(body.Input.Tool, wantInput) || !slices.Equal(body.Input.Rules["allow"], []string{"test"}) {
+				t.Fatalf("input %s: %v", data, err)
+			}
+		})
+	}
+}
+
+func TestTraceApproval(t *testing.T) {
+	setupClaude(t)
+	const trace = "export TRACEPARENT=00-0123456789abcdef0123456789abcdef-0123456789abcdef-01 TRACESTATE="
+	const first = trace + "key=one; "
+	const second = trace + "key=two; "
+	req := request{Mode: "auto", Session: "test", Reason: "denied", Tool: "Bash"}
+	run := func(event, command string) string {
+		req.Input, _ = json.Marshal(map[string]string{"command": command})
+		return runRequest(t, event, req)
+	}
+	for _, pair := range [][2]string{{first, second}, {first, ""}, {"", second}} {
+		if run("permission-denied", pair[0]+"go test") == "" {
+			t.Fatal("missing retry")
+		}
+		for _, bad := range []string{"export FOO=x; ", first + second, trace + "$(id); ", trace + "$x; ", trace + "x y; ", trace + "x;y; ", trace + `"x"; `, first + " ", strings.Replace(first, "-01 ", "-02 ", 1)} {
+			if run("pre-tool-use", bad+"go test") != "" {
+				t.Fatalf("allowed %q", bad)
+			}
+		}
+		if run("pre-tool-use", pair[1]+"go tests") != "" || run("pre-tool-use", pair[1]+"go test") == "" {
+			t.Fatalf("unexpected match for %q", pair)
+		}
+	}
+}
+
 func TestClassifierIsolation(t *testing.T) {
 	dir := setupClaude(t)
 	repo := filepath.Join(dir, "repo")

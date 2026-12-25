@@ -14,60 +14,70 @@ import (
 
 type settings map[string][]string
 
+type autoModeConfig struct {
+	rules settings
+	files []string
+	judge string
+}
+
 var ruleLists = [...]string{"environment", "allow", "soft_deny", "hard_deny"}
 
-func readAutoMode() (settings, []string, error) {
+func readAutoMode() (autoModeConfig, error) {
+	var cfg autoModeConfig
 	if path := os.Getenv(prefix + "FILE"); path != "" {
-		rules, err := readRules(path)
-		return rules, []string{path}, err
+		return readConfig(path)
 	}
 	dir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if dir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, nil, err
+			return cfg, err
 		}
 		dir = filepath.Join(home, ".claude")
 	}
 	plugins, err := syncedPlugins(filepath.Join(dir, "plugins", "synced"))
 	if err != nil {
-		return nil, nil, err
+		return cfg, err
 	}
-	combined := settings{}
-	var paths []string
-	var emptyFiles []string
+	cfg.rules = settings{}
 	for _, plugin := range plugins {
 		path := filepath.Join(plugin.dir, "consumer-auto-mode", "settings.json")
-		rules, err := readRules(path)
+		part, err := readConfig(path)
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
-			return nil, nil, err
+			return autoModeConfig{}, err
 		}
-		if len(rules) == 0 {
-			emptyFiles = append(emptyFiles, path)
+		if len(part.rules) == 0 && part.judge == "" {
 			continue
 		}
-		paths = append(paths, path)
-		combined.appendRules(rules)
+		cfg.files = append(cfg.files, path)
+		if part.judge != "" {
+			if cfg.judge != "" {
+				return autoModeConfig{files: cfg.files}, errors.New("multiple plugins specify consumerAutoModeJudge")
+			}
+			cfg.judge = part.judge
+		}
+		cfg.rules.appendRules(part.rules)
 	}
-	if len(paths) > 0 {
+	if len(cfg.rules) > 0 {
 		for _, key := range []string{"allow", "soft_deny", "hard_deny"} {
-			if !slices.Contains(combined[key], "$defaults") {
-				combined[key] = append([]string{"$defaults"}, combined[key]...)
+			if !slices.Contains(cfg.rules[key], "$defaults") {
+				cfg.rules[key] = append([]string{"$defaults"}, cfg.rules[key]...)
 			}
 		}
-		return combined, paths, nil
+		return cfg, nil
 	}
-	path := filepath.Join(dir, "settings.json")
-	rules, err := readRules(path)
+	home, err := readConfig(filepath.Join(dir, "settings.json"))
 	if os.IsNotExist(err) {
-		if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
-			return nil, emptyFiles, nil
-		}
+		return cfg, nil
 	}
-	return rules, []string{path}, err
+	if cfg.judge != "" {
+		home.judge = cfg.judge
+		home.files = append(cfg.files, home.files...)
+	}
+	return home, err
 }
 
 func (combined settings) appendRules(rules settings) {
@@ -219,29 +229,47 @@ func directoryGenerations(dir string) (map[string]int, error) {
 	return current, nil
 }
 
-func readRules(path string) (settings, error) {
+func readConfig(path string) (autoModeConfig, error) {
+	var cfg autoModeConfig
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return cfg, err
 	}
-	rules, err := parseRules(data)
+	cfg, err = parseConfig(path, data)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return autoModeConfig{files: []string{path}}, fmt.Errorf("%s: %w", path, err)
 	}
-	return rules, nil
+	return cfg, nil
 }
 
-func parseRules(data []byte) (settings, error) {
+func parseConfig(path string, data []byte) (autoModeConfig, error) {
+	var cfg autoModeConfig
 	file := struct {
 		AutoMode map[string]json.RawMessage `json:"autoMode"`
+		Judge    json.RawMessage            `json:"consumerAutoModeJudge"`
 	}{AutoMode: make(map[string]json.RawMessage)}
 	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, err
+		return cfg, err
 	}
 	if file.AutoMode == nil {
-		return nil, errors.New("null autoMode")
+		return cfg, errors.New("null autoMode")
 	}
-	rules := settings{}
+	cfg.files = []string{path}
+	if file.Judge != nil {
+		var judge string
+		if json.Unmarshal(file.Judge, &judge) != nil || judge == "" {
+			return cfg, errors.New("invalid consumerAutoModeJudge")
+		}
+		if !filepath.IsAbs(judge) {
+			judge = filepath.Join(filepath.Dir(path), judge)
+		}
+		absolute, err := filepath.Abs(judge)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.judge = absolute
+	}
+	cfg.rules = settings{}
 	hasRules := false
 	for _, key := range ruleLists {
 		raw, ok := file.AutoMode[key]
@@ -250,22 +278,22 @@ func parseRules(data []byte) (settings, error) {
 		}
 		var entries []any
 		if json.Unmarshal(raw, &entries) != nil || entries == nil {
-			return nil, errors.New("invalid rule list")
+			return cfg, errors.New("invalid rule list")
 		}
-		rules[key] = make([]string, len(entries))
+		cfg.rules[key] = make([]string, len(entries))
 		for i, entry := range entries {
 			text, ok := entry.(string)
 			if !ok {
-				return nil, errors.New("invalid rule")
+				return cfg, errors.New("invalid rule")
 			}
-			rules[key][i] = text
+			cfg.rules[key][i] = text
 			hasRules = true
 		}
 	}
 	if !hasRules {
-		return nil, nil
+		cfg.rules = nil
 	}
-	return rules, nil
+	return cfg, nil
 }
 
 func mergeRules(defaults, rules settings) (settings, settings) {

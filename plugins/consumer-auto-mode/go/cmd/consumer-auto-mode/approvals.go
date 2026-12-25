@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"syscall"
 	"time"
 )
@@ -20,6 +21,8 @@ type approval struct {
 	Rule    string    `json:"rule"`
 }
 
+var traceExport = regexp.MustCompile(`^export TRACEPARENT=00-[0-9a-fA-F]{32}-[0-9a-fA-F]{16}-0[01] TRACESTATE=[a-zA-Z0-9_.:,=@/+-]+; `)
+
 func (r request) hash() string {
 	var input map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(r.Input))
@@ -29,9 +32,11 @@ func (r request) hash() string {
 	}
 	if r.Tool == "Bash" {
 		command, _ := input["command"].(string)
+		command = traceExport.ReplaceAllString(command, "")
 		if command == "" {
 			return ""
 		}
+		input["command"] = command
 		delete(input, "description")
 	}
 	data, err := json.Marshal(map[string]any{"cwd": r.Cwd, "tool_input": input})
