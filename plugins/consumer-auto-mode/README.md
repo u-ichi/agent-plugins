@@ -35,8 +35,11 @@ sequenceDiagram
     M->>H: 同じ操作を再試行
     H-->>M: PreToolUse で拒否して Agent の呼び出しを案内
     M->>H: Agent を呼び出す
-    H-->>M: PreToolUse でプロンプトと同期実行を指定
-    H->>J: SubagentStart で保存した JSON を渡す
+    H-->>M: PreToolUse で prompt、同期実行、モデルを検証し、条件に合う場合だけ許可
+    H->>H: SubagentStart で判定データの長い行を折り返して一時ファイルに書き出す
+    H->>J: 一時ファイルのパスだけを渡す
+    J->>H: Read で全文を要求
+    H-->>J: PreToolUse で担当の rejudge-denial にその1ファイルだけ許可
     J-->>H: SubagentHandback または SubagentStop で判定を返す
     alt allow
         H-->>M: 承認を保存し PostToolUse で再試行を案内
@@ -123,8 +126,8 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 ## 拒否から再試行まで
 
 1. `permission_mode` が `auto` で `CLAUDE_CODE_REMOTE=true` のとき、`PermissionDenied` は拒否理由、規則、会話、作業ディレクトリ、ツール名と入力を保存します。保存に成功すると `retry: true` を返します。hook の制限時間は30秒です。
-2. 親スレッドが同じ操作を再試行すると、`PreToolUse` は操作を止めてサブエージェントを案内します。親スレッドが Agent を呼ぶと、`PreToolUse` はプロンプトを固定し、`run_in_background` を `false` にします。
-3. `SubagentStart` はまだ担当がいない最古の操作に `agent_id` を記録し、その操作の JSON をサブエージェントに渡します。
+2. 親スレッドが同じ操作を再試行すると、`PreToolUse` は操作を止めて Agent の引数を案内します。`PreToolUse` は入力を書き換えず、引数が `subagent_type`・`description`・`prompt`・`run_in_background`・`model` の範囲内で、`prompt` の前後の空白を除いた値が `rejudge`、同期実行（`run_in_background` が `false`、`null`、または省略）の場合だけ許可します。`CONSUMER_AUTO_MODE_MODEL` に値がある場合は `model` に同じ値を指定する必要があります。値がない場合は `model` を省略するか `null`・空文字のままにして既定の `haiku` を使います。`resume`・`isolation`・`name` などの追加引数は拒否します。
+3. `SubagentStart` はまだ担当がいない最古の操作に `agent_id` を記録します。判定データの長い行を折り返して `pending/<session_id>.<id>.payload.txt` に書き出し、担当の `rejudge-denial` にパスだけを渡します。`PreToolUse` はその担当に限り、このファイルだけ `Read` を許可します。
 4. `PreToolUse` が `SubagentHandback` のメッセージを読み取ります。まだ判定を受け取っていなければ `SubagentStop` が最終応答を読み取ります。JSON が不正なら再出力を求めます。`SubagentStop` で再出力を求めるのは1回だけです。
 5. `allow` なら承認を保存します。`PostToolUse` は同じセッションに有効な承認があれば直近の承認を親スレッドに知らせます。再試行するかは親スレッドが決めます。
 6. `PreToolUse` は同じセッションでツール名とハッシュが一致する承認を1件削除して `permissionDecision: "allow"` を返します。
@@ -154,6 +157,7 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 `${XDG_STATE_HOME:-$HOME/.local/state}/consumer-auto-mode/` に次のファイルを保存します。
 
 - `pending/<session_id>.jsonl` に再判定に渡す JSON、規則ファイルのパス、ハッシュ、時刻、操作の ID と担当の `agent_id` を保存します。担当がいない同じ操作は最新の記録に置き換えます。使用済みの `agent_id` は `pending/<session_id>.jsonl.agents` に記録し、`SendMessage` による再開や別の保留操作への再利用を防ぎます。
+- `pending/<session_id>.<id>.payload.txt` は判定データの長い行を折り返した一時ファイルです。判定後または期限切れで保留記録を削除するときに一緒に削除します。
 - `approvals/<session_id>.jsonl` にツール名、照合用のハッシュ、作成時刻、有効期限、規則を記録します。
 - `decisions.jsonl` に再判定と承認の使用を記録します。各行には hook 名、時刻、ツール名、ツール入力の先頭300文字、判定、規則、理由、所要時間、エラーが入ります。再判定の行の `rule_files` に規則ファイルのパスを読み取った順に記録します。`prompt_chars` は `PermissionDenied` で保存する JSON の文字数です。ほかのイベントでは0です。このログの書き込みに失敗しても判定は変わりません。
 
