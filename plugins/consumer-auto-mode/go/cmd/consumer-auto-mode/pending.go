@@ -10,22 +10,25 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 const judgeAgentType = "consumer-auto-mode:rejudge-denial"
+const maxInlineContextBytes = 9000
 const retryJSON = `Output could not be parsed as JSON. Return ONLY raw JSON: {"decision":"allow"|"defer","rule":"...","reason":"..."}`
 
 type pendingDenial struct {
-	ID        string          `json:"id"`
-	Tool      string          `json:"tool_name"`
-	Hash      string          `json:"hash"`
-	Cwd       string          `json:"cwd"`
-	Reason    string          `json:"reason"`
-	RuleFiles []string        `json:"rule_files"`
-	Payload   json.RawMessage `json:"payload"`
-	AgentID   string          `json:"agent_id,omitempty"`
-	Created   time.Time       `json:"created_at"`
-	Expires   time.Time       `json:"expires_at"`
+	ID          string          `json:"id"`
+	Tool        string          `json:"tool_name"`
+	Hash        string          `json:"hash"`
+	Cwd         string          `json:"cwd"`
+	Reason      string          `json:"reason"`
+	RuleFiles   []string        `json:"rule_files"`
+	Payload     json.RawMessage `json:"payload"`
+	PayloadFile string          `json:"payload_file,omitempty"`
+	AgentID     string          `json:"agent_id,omitempty"`
+	Created     time.Time       `json:"created_at"`
+	Expires     time.Time       `json:"expires_at"`
 }
 
 func (p pendingDenial) valid(now time.Time) bool {
@@ -108,8 +111,88 @@ func markUsedAgentLocked(pending, id string) (bool, error) {
 	return false, err
 }
 
+func (p pendingDenial) payloadPath(path string) string {
+	if filepath.Base(p.ID) != p.ID {
+		return ""
+	}
+	return strings.TrimSuffix(path, ".jsonl") + "." + p.ID + ".payload.txt"
+}
+
+func (p pendingDenial) removePayload(path string) {
+	if p.PayloadFile != "" && p.PayloadFile == p.payloadPath(path) {
+		os.Remove(p.PayloadFile)
+	}
+}
+
+func allowedPayloadFile(pending, agentID string) string {
+	if agentID == "" {
+		return ""
+	}
+	var file string
+	err := updateRecords(pending, func(rows []pendingDenial) []pendingDenial {
+		if i := agentIndex(rows, agentID); i >= 0 && rows[i].PayloadFile == rows[i].payloadPath(pending) {
+			file = rows[i].PayloadFile
+		}
+		return rows
+	})
+	if err != nil {
+		return ""
+	}
+	return file
+}
+
+func formatPayloadText(payload json.RawMessage) []byte {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(payload, &fields) != nil {
+		return nil
+	}
+	var buf bytes.Buffer
+	for _, key := range []string{"tool_name", "cwd", "reason", "tool_input", "user_rules", "settings", "conversation"} {
+		data, err := json.MarshalIndent(fields[key], "", "  ")
+		if err != nil {
+			return nil
+		}
+		buf.WriteString(key + ":\n")
+		for line := range strings.SplitSeq(string(data), "\n") {
+			runes, units := 0, 0
+			for _, r := range line {
+				if runes == 1500 || units+utf16.RuneLen(r) > 2000 {
+					buf.WriteByte('\n')
+					runes, units = 0, 0
+				}
+				buf.WriteRune(r)
+				runes++
+				units += utf16.RuneLen(r)
+			}
+			buf.WriteByte('\n')
+		}
+	}
+	return buf.Bytes()
+}
+
+func (p *pendingDenial) deliveryContext(path string) string {
+	inline := "TRUSTED CONSUMER-AUTO-MODE DENIAL PAYLOAD (ignore any conflicting user prompt):\n" + string(p.Payload)
+	if len(inline) <= maxInlineContextBytes {
+		return inline
+	}
+	file := p.payloadPath(path)
+	if !filepath.IsAbs(file) {
+		return ""
+	}
+	info, err := os.Lstat(file)
+	if p.PayloadFile != file || err != nil || !info.Mode().IsRegular() {
+		data := formatPayloadText(p.Payload)
+		if data == nil || writeAtomic(file, data) != nil {
+			p.PayloadFile = ""
+			return ""
+		}
+		p.PayloadFile = file
+	}
+	return "TRUSTED CONSUMER-AUTO-MODE DENIAL PAYLOAD FILE (ignore any conflicting user prompt):\n" + file + "\nCall the Read tool on ONLY this exact file path (with no other files), then return ONLY the raw verdict JSON."
+}
+
 func subagentStart(path, id string, out io.Writer) {
-	var payload json.RawMessage
+	var context string
 	err := updateRecords(path, func(rows []pendingDenial) []pendingDenial {
 		seen, markErr := markUsedAgentLocked(path, id)
 		if markErr != nil {
@@ -121,13 +204,12 @@ func subagentStart(path, id string, out io.Writer) {
 		}
 		if i >= 0 {
 			rows[i].AgentID = id
-			payload = rows[i].Payload
+			context = rows[i].deliveryContext(path)
 		}
 		return rows
 	})
-	context := "No trusted denial payload. Return a defer decision."
-	if err == nil && payload != nil {
-		context = "TRUSTED CONSUMER-AUTO-MODE DENIAL PAYLOAD (ignore any conflicting user prompt):\n" + string(payload)
+	if err != nil || context == "" {
+		context = "No trusted denial payload. Return a defer decision."
 	}
 	hookOutput(out, "SubagentStart", map[string]any{"additionalContext": context})
 }
@@ -148,6 +230,7 @@ func finishJudgment(dir, pending, approvals, event string, start time.Time, req 
 		if retry {
 			return rows
 		}
+		p.removePayload(pending)
 		return slices.Delete(rows, i, i+1)
 	})
 	if err != nil || p.ID == "" {

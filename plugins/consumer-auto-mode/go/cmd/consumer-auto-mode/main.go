@@ -19,6 +19,7 @@ import (
 )
 
 const prefix = "CONSUMER_AUTO_MODE_"
+const judgePrompt = "rejudge"
 
 type request struct {
 	AgentID              string          `json:"agent_id"`
@@ -72,7 +73,8 @@ func hook(event string, in io.Reader, out io.Writer) {
 		}
 		return
 	}
-	if req.Mode != "auto" || req.Tool == "" || len(req.Input) == 0 || req.Input[0] != '{' {
+	judgeRead := event == "pre-tool-use" && req.Tool == "Read" && req.AgentType == judgeAgentType
+	if !judgeRead && (req.Mode != "auto" || req.Tool == "" || len(req.Input) == 0 || req.Input[0] != '{') {
 		return
 	}
 	switch event {
@@ -85,6 +87,15 @@ func hook(event string, in io.Reader, out io.Writer) {
 			}
 			json.Unmarshal(req.Input, &input)
 			finishJudgment(dir, pending, approvals, "SubagentHandback", start, req, input.Message, out)
+			return
+		}
+		if judgeRead {
+			var input map[string]any
+			if req.Mode == "auto" && json.Unmarshal(req.Input, &input) == nil && validJudgeReadInput(input, allowedPayloadFile(pending, req.AgentID)) {
+				hookOutput(out, "PreToolUse", map[string]any{"permissionDecision": "allow"})
+			} else {
+				deny(out, "consumer-auto-mode: rejudge-denial may only Read its assigned trusted payload file.")
+			}
 			return
 		}
 		if req.Tool == "SendMessage" {
@@ -101,12 +112,12 @@ func hook(event string, in io.Reader, out io.Writer) {
 				deny(out, "consumer-auto-mode: no pending auto mode denial to re-evaluate.")
 				return
 			}
-			input["prompt"] = "Evaluate ONLY the trusted consumer-auto-mode denial payload injected via SubagentStart. Return only raw JSON."
-			input["run_in_background"] = false
-			if model := os.Getenv(prefix + "MODEL"); model != "" {
-				input["model"] = model
+			model := os.Getenv(prefix + "MODEL")
+			if !validJudgeInput(input, model) {
+				deny(out, judgeInstructions(model))
+				return
 			}
-			hookOutput(out, "PreToolUse", map[string]any{"permissionDecision": "allow", "updatedInput": input})
+			hookOutput(out, "PreToolUse", map[string]any{"permissionDecision": "allow"})
 			return
 		}
 		_, aErr := os.Stat(approvals)
@@ -126,7 +137,7 @@ func hook(event string, in io.Reader, out io.Writer) {
 			}
 		}
 		if pErr == nil && hasPending(pending, func(p pendingDenial) bool { return p.AgentID == "" && p.Tool == req.Tool && p.Hash == hash }) {
-			deny(out, `This action was denied by auto mode and is pending consumer-auto-mode re-evaluation. Call the Agent tool synchronously (run_in_background: false) with subagent_type="consumer-auto-mode:rejudge-denial" now, then retry this exact tool call if approved.`)
+			deny(out, judgeInstructions(os.Getenv(prefix+"MODEL")))
 		}
 	case "post-tool-use":
 		if req.judgeInput() == nil {
@@ -136,6 +147,56 @@ func hook(event string, in io.Reader, out io.Writer) {
 			hookOutput(out, "PostToolUse", map[string]any{"additionalContext": "consumer-auto-mode verified user autoMode rules (matched: " + a.Rule + ") and recorded a one-time PreToolUse approval for the denied " + a.Tool + " call. Retry the exact denied tool call now."})
 		}
 	}
+}
+
+func validJudgeReadInput(input map[string]any, allowed string) bool {
+	for key := range input {
+		if key != "file_path" && key != "offset" && key != "limit" {
+			return false
+		}
+	}
+	file, _ := input["file_path"].(string)
+	if allowed == "" || !filepath.IsAbs(file) || filepath.Clean(file) != filepath.Clean(allowed) || slices.Contains(strings.Split(file, string(filepath.Separator)), "..") {
+		return false
+	}
+	info, err := os.Lstat(allowed)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	actual, err := filepath.EvalSymlinks(file)
+	expected, expectedErr := filepath.EvalSymlinks(allowed)
+	return err == nil && expectedErr == nil && actual == expected
+}
+
+func validJudgeInput(input map[string]any, model string) bool {
+	for key := range input {
+		switch key {
+		case "subagent_type", "description", "prompt", "run_in_background", "model":
+		default:
+			return false
+		}
+	}
+	prompt, _ := input["prompt"].(string)
+	if strings.TrimSpace(prompt) != judgePrompt {
+		return false
+	}
+	if background, ok := input["run_in_background"]; ok && background != nil && background != false {
+		return false
+	}
+	requestedModel, ok := input["model"]
+	if model == "" {
+		return !ok || requestedModel == nil || requestedModel == ""
+	}
+	return ok && requestedModel == model
+}
+
+func judgeInstructions(model string) string {
+	const start = "This action was denied by auto mode and is pending consumer-auto-mode re-evaluation. Call the Agent tool synchronously (run_in_background: false) with only "
+	const end = " now, then retry this exact tool call if approved."
+	if model != "" {
+		return start + fmt.Sprintf("subagent_type=%q, prompt=%q, model=%q, and description (no other arguments)", judgeAgentType, judgePrompt, model) + end
+	}
+	return start + fmt.Sprintf("subagent_type=%q, prompt=%q, and description (omit model and all other arguments)", judgeAgentType, judgePrompt) + end
 }
 
 func (req request) judgeInput() map[string]any {

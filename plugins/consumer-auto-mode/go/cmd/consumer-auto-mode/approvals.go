@@ -109,8 +109,13 @@ func updateRecords[T interface{ valid(time.Time) bool }](path string, update fun
 	var rows []T
 	for line := range bytes.Lines(data) {
 		var row T
-		if json.Unmarshal(line, &row) == nil && row.valid(now) {
+		if json.Unmarshal(line, &row) != nil {
+			continue
+		}
+		if row.valid(now) {
 			rows = append(rows, row)
+		} else if p, ok := any(row).(pendingDenial); ok {
+			p.removePayload(path)
 		}
 	}
 	rows = update(rows)
@@ -130,12 +135,16 @@ func updateRecords[T interface{ valid(time.Time) bool }](path string, update fun
 	if bytes.Equal(data, keep.Bytes()) {
 		return nil
 	}
+	return writeAtomic(path, keep.Bytes())
+}
+
+func writeAtomic(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".session-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err = keep.WriteTo(tmp); err != nil {
+	if _, err = tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}
