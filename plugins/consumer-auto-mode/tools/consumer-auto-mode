@@ -28,14 +28,66 @@ has_settings() {
   [ -d "$config/plugins/synced" ] || { [ -f "$config/settings.json" ] && [ -r "$config/settings.json" ]; }
 }
 
-[ -n "${HOME:-}" ] || exit 0
+deny_judge_pre_tool_use() {
+  [ "${2:-}" = pre-tool-use ] || return 0
+  input=$(cat) || return 0
+  case "$input" in
+    *consumer-auto-mode:rejudge-denial*) ;;
+    *) return 0 ;;
+  esac
+  kind=
+  if command -v jq >/dev/null 2>&1; then
+    kind=$(printf '%s' "$input" | jq -r '
+      if .tool_name == "Read" and .agent_type == "consumer-auto-mode:rejudge-denial" then "read"
+      elif .tool_name == "Agent" and (.tool_input | type == "object") and .tool_input.subagent_type == "consumer-auto-mode:rejudge-denial" then "agent"
+      else "" end
+    ' 2>/dev/null) || kind=
+  elif command -v python3 >/dev/null 2>&1; then
+    kind=$(printf '%s' "$input" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if isinstance(d, dict):
+    t = d.get("tool_name")
+    if t == "Read" and d.get("agent_type") == "consumer-auto-mode:rejudge-denial":
+        print("read")
+    elif t == "Agent" and isinstance(d.get("tool_input"), dict) and d["tool_input"].get("subagent_type") == "consumer-auto-mode:rejudge-denial":
+        print("agent")
+' 2>/dev/null) || kind=
+  elif command -v node >/dev/null 2>&1; then
+    kind=$(printf '%s' "$input" | node -e '
+const fs = require("fs");
+try {
+  const d = JSON.parse(fs.readFileSync(0, "utf8"));
+  if (d && d.tool_name === "Read" && d.agent_type === "consumer-auto-mode:rejudge-denial") console.log("read");
+  else if (d && d.tool_name === "Agent" && d.tool_input && d.tool_input.subagent_type === "consumer-auto-mode:rejudge-denial") console.log("agent");
+} catch {}
+' 2>/dev/null) || kind=
+  fi
+  case "$kind" in
+    read)
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"consumer-auto-mode: rejudge-denial may only Read its assigned trusted payload file."}}' ;;
+    agent)
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"consumer-auto-mode: no pending auto mode denial to re-evaluate."}}' ;;
+  esac
+}
+
+if [ -z "${HOME:-}" ]; then
+  deny_judge_pre_tool_use "$@"
+  exit 0
+fi
 state="${XDG_STATE_HOME:-$HOME/.local/state}/$name"
 case "${2:-}" in
   permission-denied)
     [ "${CLAUDE_CODE_REMOTE:-}" = true ] || [ "${CONSUMER_AUTO_MODE_ALWAYS:-}" = 1 ] || exit 0
     has_settings || exit 0 ;;
   pre-tool-use)
-    [ -d "$state/approvals" ] || [ -d "$state/pending" ] || exit 0 ;;
+    if [ ! -d "$state/approvals" ] && [ ! -d "$state/pending" ]; then
+      deny_judge_pre_tool_use "$@"
+      exit 0
+    fi ;;
   post-tool-use)
     [ -d "$state/approvals" ] || exit 0 ;;
   subagent-start|subagent-stop)
@@ -74,7 +126,10 @@ install_binary() {
 }
 
 if [ ! -x "$bin" ]; then
-  [ "$2" = permission-denied ] || exit 0
+  if [ "$2" != permission-denied ]; then
+    deny_judge_pre_tool_use "$@"
+    exit 0
+  fi
   mkdir -p "$dir" || exit 0
   # Keep the lock for an hour on failure, including interrupted installs.
   lock="$bin.install"

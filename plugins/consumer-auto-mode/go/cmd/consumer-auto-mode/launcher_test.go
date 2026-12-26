@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -111,4 +112,44 @@ printf '%s\n' '#!/bin/sh' 'echo "{}"' > "$2"`,
 	run("permission-denied", "")
 	t.Setenv(prefix+"ALWAYS", "1")
 	run("permission-denied", "{}\n")
+}
+
+func TestLauncherDeniesUnreadyJudge(t *testing.T) {
+	dir := setupClaude(t)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+	runInput := func(stdin string) string {
+		t.Helper()
+		cmd := exec.Command("../../../tools/consumer-auto-mode", "hook", "pre-tool-use")
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	readReq := `{"permission_mode":"auto","session_id":"s1","agent_type":"consumer-auto-mode:rejudge-denial","agent_id":"judge","tool_name":"Read","tool_input":{"file_path":"/etc/passwd"}}`
+	agentReq := `{"permission_mode":"auto","session_id":"s1","tool_name":"Agent","tool_input":{"subagent_type":"consumer-auto-mode:rejudge-denial","description":"x","prompt":"evil","isolation":"worktree","name":"x"}}`
+	writeReq := `{"permission_mode":"auto","session_id":"s1","tool_name":"Write","tool_input":{"file_path":"/tmp/test.go","content":"consumer-auto-mode:rejudge-denial Read Agent"}}`
+
+	if got := runInput(readReq); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("read without pending dir: %q", got)
+	}
+	if got := runInput(agentReq); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("agent without pending dir: %q", got)
+	}
+	if got := runInput(writeReq); got != "" {
+		t.Fatalf("unrelated write denied: %q", got)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "consumer-auto-mode", "pending"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := runInput(readReq); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("read with uncached binary: %q", got)
+	}
+	if got := runInput(agentReq); !strings.Contains(got, `"permissionDecision":"deny"`) {
+		t.Fatalf("agent with uncached binary: %q", got)
+	}
+	if got := runInput(writeReq); got != "" {
+		t.Fatalf("unrelated write with uncached binary denied: %q", got)
+	}
 }
