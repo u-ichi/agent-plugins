@@ -102,13 +102,15 @@ flowchart LR
 ## ファイル構成
 
 ```
-plugin.json                                  Agent Plugins の manifest
-.claude-plugin/plugin.json                   Claude Code の manifest
-skills/figure-docs/SKILL.md                  skill の本文（対象の範囲、選び方、分類、描き方のルール）
-skills/figure-docs/references/business.html  事業の図の見本
-skills/figure-docs/references/dev.html       開発の図の見本
-LICENSES/FT-Visual-Vocabulary.txt            FT Visual Vocabulary の著作権表示
-images/                                      この README で使う画像
+plugin.json                                        Agent Plugins の manifest
+.claude-plugin/plugin.json                         Claude Code の manifest
+skills/figure-docs/SKILL.md                        skill の本文（対象の範囲、選び方、分類、描き方のルール）
+skills/figure-docs/references/business.html        事業の図の見本
+skills/figure-docs/references/dev.html             開発の図の見本
+skills/figure-docs/scripts/stepper.mjs             論点を切り替える返信内 HTML 図の生成スクリプト
+skills/figure-docs/scripts/check-reply-figure.mjs  対話コンソールの返信内インライン HTML 図の3幅評価スクリプト
+LICENSES/FT-Visual-Vocabulary.txt                  FT Visual Vocabulary の著作権表示
+images/                                            この README で使う画像
 ```
 
 インストール手順はリポジトリの [README](../../README.md#入れ方) を参照。

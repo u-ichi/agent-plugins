@@ -47,23 +47,24 @@ export function build(spec) {
     : "";
   const lead = spec.lead ? `<div class="fs-lead">${esc(spec.lead)}</div>` : "";
   return `<style>
-.fs{font-family:"Noto Sans JP","Hiragino Sans","Yu Gothic",Meiryo,sans-serif;color:var(--text-primary)}
-.fs h3{margin:0 0 2px;font-size:16px}
-.fs-lead{font-size:12px;color:var(--text-secondary);margin-bottom:6px}
-.fs-src{font-size:13px;margin-bottom:8px}.fs-src b{font-size:11px;font-weight:600;border:1px solid var(--border);border-radius:8px;padding:1px 6px;margin-right:6px;color:var(--text-secondary)}
-.fs ol{list-style:none;margin:0 0 4px;padding:0;display:flex;flex-wrap:wrap;gap:6px}
-.fs button{font:inherit;font-size:12px;border:1px solid var(--border);background:transparent;color:var(--text-primary);border-radius:12px;padding:3px 10px;cursor:pointer}
+.fs{max-width:920px;margin:0 auto;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-1);font-family:"Noto Sans JP","Hiragino Sans","Yu Gothic",Meiryo,sans-serif;color:var(--text-primary)}
+:where(.fs) .arr{stroke:var(--text-secondary);fill:none}:where(.fs) .c-blue>:is(rect,polygon){fill:var(--blue-fill);stroke:var(--blue-line)}:where(.fs) .c-blue>text{fill:var(--blue-text)}:where(.fs) .c-coral>:is(rect,polygon){fill:var(--coral-fill);stroke:var(--coral-line)}:where(.fs) .c-coral>text{fill:var(--coral-text)}:where(.fs) .c-gray>:is(rect,polygon){fill:var(--gray-fill);stroke:var(--gray-line)}:where(.fs) .c-gray>text{fill:var(--text-muted)}:where(.fs) .c-green>:is(rect,polygon){fill:var(--green-fill);stroke:var(--green-line)}:where(.fs) .c-green>text{fill:var(--green-text)}
+.fs h3{margin:0 0 4px;font-size:16px}
+.fs-lead{font-size:15px;color:var(--text-secondary);margin-bottom:6px}
+.fs-src{font-size:15px;margin-bottom:8px}.fs-src b{font-size:13px;font-weight:600;border:1px solid var(--border);border-radius:8px;padding:1px 6px;margin-right:6px;color:var(--text-secondary)}
+.fs ol{list-style:none;margin:0 0 6px;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+.fs button{font:inherit;font-size:15px;border:1px solid var(--border);background:transparent;color:var(--text-primary);border-radius:12px;padding:4px 12px;cursor:pointer}
 .fs ol button{color:var(--text-secondary)}
 .fs ol li.on button,.fs button[data-all].on{background:var(--text-primary);border-color:var(--text-primary);color:var(--surface-1);font-weight:700}
-.fs .pt{display:block;font-size:12px;color:var(--text-secondary);margin:2px 0 0 4px}
+.fs .pt{display:block;font-size:15px;color:var(--text-secondary);margin:2px 0 0 4px}
 .fs.js .pt{display:none}
-.fs svg{display:block;max-width:100%;height:auto;margin:6px auto}
+.fs svg{display:block;width:100%;max-width:780px;height:auto;margin:6px auto}
 .fs svg [data-box] text:not(.fs-badge){font-size:15px;font-weight:700}
+.fs svg [data-arrow] text{font-size:14.5px;fill:var(--text-secondary)}
 .fs svg .fs-pill{fill:var(--surface-1);stroke:var(--border)}
 .fs svg [data-box],.fs svg [data-arrow]{transition:opacity .2s}
 .fs.fs-step svg .fs-dim{opacity:.3}
 .fs svg [data-arrow] path{stroke:var(--text-secondary)}
-.fs svg [data-arrow] text{fill:var(--text-secondary)}
 .fs svg .fs-hot path{stroke:var(--text-primary)}
 .fs svg .fs-hot text{fill:var(--text-primary)}
 .fs svg .fs-hot path{stroke-width:2px}
@@ -71,8 +72,8 @@ export function build(spec) {
 .fs svg .fs-hot .fs-pill{stroke:var(--text-primary);stroke-width:1.2px}
 .fs.fs-step svg [data-box].fs-on :is(rect,polygon,circle):not(.fs-badge-bg){stroke-width:2.5px}
 .fs.fs-step svg [data-box].fs-here :is(rect,polygon,circle):not(.fs-badge-bg){stroke-width:3.5px}
-.fs svg .fs-badge-bg{stroke:none}
-.fs svg .fs-badge{font-size:11px;font-weight:700}
+.fs svg .fs-badge-bg{stroke:none;fill:var(--surface-1)}
+.fs svg .fs-badge{fill:var(--text-primary);font-size:13px;font-weight:700}
 .fs-point{text-align:center;font-weight:700;font-size:16px;min-height:22px;margin-top:4px}
 .fs .fs-allbtn{display:none}
 .fs.js .fs-allbtn{display:block}
@@ -108,8 +109,8 @@ const THEMES = {
 };
 export function preview(fragment, theme) {
   return `<!doctype html><meta charset="utf-8"><style>body{${THEMES[theme]};margin:0;padding:16px;width:600px}
-.t{font-size:14px;fill:var(--text-primary)}.ts{font-size:12px;fill:var(--text-secondary)}.th{font-size:14px;font-weight:500;fill:var(--text-primary)}
-.arr{stroke:var(--text-secondary);fill:none}.c-blue>:is(rect,polygon){fill:var(--blue-fill);stroke:var(--blue-line)}.c-blue>text{fill:var(--blue-text)}.c-coral>:is(rect,polygon){fill:var(--coral-fill);stroke:var(--coral-line)}.c-coral>text{fill:var(--coral-text)}.c-gray>:is(rect,polygon){fill:var(--gray-fill);stroke:var(--gray-line)}.c-gray>text{fill:var(--text-muted)}.c-green>:is(rect,polygon){fill:var(--green-fill);stroke:var(--green-line)}.c-green>text{fill:var(--green-text)}</style>${fragment}`;
+.t{font-size:15px;fill:var(--text-primary)}.ts{font-size:12px;fill:var(--text-secondary)}.th{font-size:15px;font-weight:500;fill:var(--text-primary)}
+</style>${fragment}`;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
