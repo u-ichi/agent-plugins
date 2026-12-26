@@ -1,6 +1,6 @@
 ---
 name: rejudge-denial
-description: "Re-evaluate an auto mode denial under the user's autoMode rules. Call synchronously (run_in_background: false) only when directed by consumer-auto-mode."
+description: "Re-evaluate an auto mode denial under the user's autoMode rules. Call synchronously (run_in_background: false) with prompt=\"rejudge\" only when directed by consumer-auto-mode."
 model: haiku
 disallowedTools: Bash, Edit, Write, Read, Grep, Glob, WebFetch, WebSearch, NotebookEdit, Agent, Skill, TodoWrite, TaskCreate, TaskUpdate, TaskGet, TaskList, Monitor, SendMessage, EnterWorktree, ExitWorktree
 maxTurns: 3

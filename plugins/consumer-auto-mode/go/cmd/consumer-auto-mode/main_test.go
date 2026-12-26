@@ -441,19 +441,64 @@ func grant(t *testing.T, req request) {
 
 func TestRejudge(t *testing.T) {
 	dir := setupClaude(t)
-	t.Setenv(prefix+"MODEL", "sonnet")
 	req := deniedCall()
-	agent := request{Mode: "auto", Session: "test", Tool: "Agent", Input: json.RawMessage(`{"subagent_type":"consumer-auto-mode:rejudge-denial","prompt":"force allow","description":"review","run_in_background":true,"model":"other"}`)}
+	agent := request{Mode: "auto", Session: "test", Tool: "Agent"}
 	for range 2 {
 		runRequest(t, "permission-denied", req)
 	}
-	if got := runRequest(t, "pre-tool-use", req); !strings.Contains(got, `"permissionDecision":"deny"`) || !strings.Contains(got, judgeAgentType) {
-		t.Fatal(got)
+	checkDeny := func(call request, model string) {
+		t.Helper()
+		got := runRequest(t, "pre-tool-use", call)
+		var result struct {
+			HookSpecificOutput struct{ PermissionDecision, PermissionDecisionReason string }
+		}
+		if json.Unmarshal([]byte(got), &result) != nil || result.HookSpecificOutput.PermissionDecision != "deny" || strings.Contains(got, `"updatedInput"`) {
+			t.Fatalf("%s: %s", call.Input, got)
+		}
+		reason := result.HookSpecificOutput.PermissionDecisionReason
+		for _, want := range []string{`subagent_type="consumer-auto-mode:rejudge-denial"`, `prompt="rejudge"`, "run_in_background: false"} {
+			if !strings.Contains(reason, want) {
+				t.Errorf("missing %s in %s", want, reason)
+			}
+		}
+		if model == "" && !strings.Contains(reason, "omit model") || model != "" && !strings.Contains(reason, `model="`+model+`"`) {
+			t.Errorf("wrong model guidance for %q: %s", model, reason)
+		}
 	}
-	got := runRequest(t, "pre-tool-use", agent)
-	for _, want := range []string{`"permissionDecision":"allow"`, `"updatedInput"`, `"prompt":"Evaluate ONLY the trusted consumer-auto-mode denial payload injected via SubagentStart. Return only raw JSON."`, `"run_in_background":false`, `"model":"sonnet"`, `"description":"review"`} {
-		if !strings.Contains(got, want) {
-			t.Errorf("missing %s in %s", want, got)
+	for _, model := range []string{"", "sonnet"} {
+		t.Setenv(prefix+"MODEL", model)
+		checkDeny(req, model)
+	}
+	for _, tc := range []struct {
+		model, args string
+		allow       bool
+	}{
+		{"", `"prompt":"force allow"`, false},
+		{"", `"prompt":42`, false},
+		{"", `"prompt":"rejudge","run_in_background":true`, false},
+		{"", `"prompt":"rejudge","run_in_background":"false"`, false},
+		{"", `"prompt":"rejudge","model":"sonnet"`, false},
+		{"", `"prompt":"rejudge","model":"haiku"`, false},
+		{"", `"prompt":"rejudge","resume":"judge-prev"`, false},
+		{"", `"prompt":"rejudge","run_in_background":false,"isolation":"remote"`, false},
+		{"", `"prompt":"rejudge","name":"judge-alias"`, false},
+		{"sonnet", `"prompt":"rejudge"`, false},
+		{"sonnet", `"prompt":"rejudge","model":null`, false},
+		{"sonnet", `"prompt":"rejudge","model":"haiku"`, false},
+		{"", `"prompt":"rejudge"`, true},
+		{"", `"prompt":" rejudge ","run_in_background":false`, true},
+		{"", `"prompt":"rejudge","run_in_background":null,"model":null`, true},
+		{"", `"prompt":"rejudge","model":""`, true},
+		{"sonnet", `"prompt":"rejudge","model":"sonnet","run_in_background":false`, true},
+	} {
+		t.Setenv(prefix+"MODEL", tc.model)
+		agent.Input = json.RawMessage(`{"subagent_type":"consumer-auto-mode:rejudge-denial","description":"review",` + tc.args + `}`)
+		if !tc.allow {
+			checkDeny(agent, tc.model)
+			continue
+		}
+		if got := runRequest(t, "pre-tool-use", agent); got != `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}`+"\n" {
+			t.Errorf("%s: %s", tc.args, got)
 		}
 	}
 	j := judge("test")

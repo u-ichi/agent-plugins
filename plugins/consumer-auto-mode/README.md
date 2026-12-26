@@ -35,7 +35,7 @@ sequenceDiagram
     M->>H: 同じ操作を再試行
     H-->>M: PreToolUse で拒否して Agent の呼び出しを案内
     M->>H: Agent を呼び出す
-    H-->>M: PreToolUse でプロンプトと同期実行を指定
+    H-->>M: PreToolUse で prompt、同期実行、モデルを検証し、条件に合う場合だけ許可
     H->>J: SubagentStart で保存した JSON を渡す
     J-->>H: SubagentHandback または SubagentStop で判定を返す
     alt allow
@@ -123,7 +123,7 @@ Claude Code CLI からインストールする場合は次のコマンドを使�
 ## 拒否から再試行まで
 
 1. `permission_mode` が `auto` で `CLAUDE_CODE_REMOTE=true` のとき、`PermissionDenied` は拒否理由、規則、会話、作業ディレクトリ、ツール名と入力を保存します。保存に成功すると `retry: true` を返します。hook の制限時間は30秒です。
-2. 親スレッドが同じ操作を再試行すると、`PreToolUse` は操作を止めてサブエージェントを案内します。親スレッドが Agent を呼ぶと、`PreToolUse` はプロンプトを固定し、`run_in_background` を `false` にします。
+2. 親スレッドが同じ操作を再試行すると、`PreToolUse` は操作を止めて Agent の引数を案内します。`PreToolUse` は入力を書き換えず、引数が `subagent_type`・`description`・`prompt`・`run_in_background`・`model` の範囲内で、`prompt` の前後の空白を除いた値が `rejudge`、同期実行（`run_in_background` が `false`、`null`、または省略）の場合だけ許可します。`CONSUMER_AUTO_MODE_MODEL` に値がある場合は `model` に同じ値を指定する必要があります。値がない場合は `model` を省略するか `null`・空文字のままにして既定の `haiku` を使います。`resume`・`isolation`・`name` などの追加引数は拒否します。
 3. `SubagentStart` はまだ担当がいない最古の操作に `agent_id` を記録し、その操作の JSON をサブエージェントに渡します。
 4. `PreToolUse` が `SubagentHandback` のメッセージを読み取ります。まだ判定を受け取っていなければ `SubagentStop` が最終応答を読み取ります。JSON が不正なら再出力を求めます。`SubagentStop` で再出力を求めるのは1回だけです。
 5. `allow` なら承認を保存します。`PostToolUse` は同じセッションに有効な承認があれば直近の承認を親スレッドに知らせます。再試行するかは親スレッドが決めます。
