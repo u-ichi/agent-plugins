@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -55,84 +56,91 @@ func lockSession(path string) (*os.File, error) {
 	return f, nil
 }
 
-func approve(path, tool, hash, rule string) (err error) {
+func approve(path, tool, hash, rule string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	lock, err := lockSession(path)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	// Separate an interrupted append from the next record.
-	if info.Size() > 0 {
-		var last [1]byte
-		if _, err := f.ReadAt(last[:], info.Size()-1); err != nil {
-			return err
-		}
-		if last[0] != '\n' {
-			if _, err := f.WriteString("\n"); err != nil {
-				return err
-			}
-		}
-	}
-	now := time.Now()
-	a := approval{Tool: tool, Hash: hash, Created: now, Expires: now.Add(10 * time.Minute), Rule: rule}
-	return json.NewEncoder(f).Encode(a)
+	return updateRecords(path, func(rows []approval) []approval {
+		now := time.Now()
+		return append(rows, approval{Tool: tool, Hash: hash, Rule: rule, Created: now, Expires: now.Add(10 * time.Minute)})
+	})
 }
 
 func consume(path, tool, hash string) (*approval, error) {
+	var match *approval
+	err := updateRecords(path, func(rows []approval) []approval {
+		for i, a := range rows {
+			if a.Tool == tool && a.Hash == hash {
+				match = &a
+				return slices.Delete(rows, i, i+1)
+			}
+		}
+		return rows
+	})
+	return match, err
+}
+
+func latestApproval(path string) (*approval, error) {
+	var latest *approval
+	err := updateRecords(path, func(rows []approval) []approval {
+		if len(rows) > 0 {
+			latest = &rows[len(rows)-1]
+		}
+		return rows
+	})
+	return latest, err
+}
+
+func (a approval) valid(now time.Time) bool {
+	return now.Before(a.Expires) && a.Tool != "" && a.Hash != ""
+}
+
+func updateRecords[T interface{ valid(time.Time) bool }](path string, update func([]T) []T) error {
 	lock, err := lockSession(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer lock.Close()
 	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	var match *approval
-	var keep bytes.Buffer
 	now := time.Now()
-	discarded := false
+	var rows []T
 	for line := range bytes.Lines(data) {
-		var a approval
-		if json.Unmarshal(line, &a) != nil || !now.Before(a.Expires) {
-			discarded = true
-			continue
+		var row T
+		if json.Unmarshal(line, &row) == nil && row.valid(now) {
+			rows = append(rows, row)
 		}
-		if match == nil && a.Tool == tool && a.Hash == hash {
-			match = &a
-			continue
+	}
+	rows = update(rows)
+	if len(rows) == 0 {
+		if data == nil {
+			return nil
 		}
-		keep.Write(line)
+		return os.Remove(path)
 	}
-	if match == nil && !discarded {
-		return nil, nil
+	var keep bytes.Buffer
+	enc := json.NewEncoder(&keep)
+	for _, row := range rows {
+		if err := enc.Encode(row); err != nil {
+			return err
+		}
 	}
-	if keep.Len() == 0 {
-		return match, os.Remove(path)
+	if bytes.Equal(data, keep.Bytes()) {
+		return nil
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".approvals-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".session-*")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	if _, err = keep.WriteTo(tmp); err != nil {
 		tmp.Close()
-		return nil, err
+		return err
 	}
 	if err = tmp.Close(); err != nil {
-		return nil, err
+		return err
 	}
-	return match, os.Rename(tmp.Name(), path)
+	return os.Rename(tmp.Name(), path)
 }

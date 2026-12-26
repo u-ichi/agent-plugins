@@ -9,7 +9,7 @@ import (
 )
 
 func TestLauncherWithoutHome(t *testing.T) {
-	for _, event := range []string{"permission-denied", "pre-tool-use"} {
+	for _, event := range []string{"permission-denied", "pre-tool-use", "post-tool-use", "subagent-start", "subagent-stop"} {
 		cmd := exec.Command("../../../tools/consumer-auto-mode", "hook", event)
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "CLAUDE_CODE_REMOTE=true"}
 		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
@@ -36,26 +36,41 @@ printf '%s\n' '#!/bin/sh' 'echo "{}"' > "$2"`,
 			t.Fatal(err)
 		}
 	}
-	run := func(want string) {
+	run := func(event, want string) {
 		t.Helper()
-		out, err := exec.Command("../../../tools/consumer-auto-mode", "hook", "permission-denied").Output()
+		out, err := exec.Command("../../../tools/consumer-auto-mode", "hook", event).Output()
 		if err != nil || string(out) != want {
 			t.Errorf("stdout %q, want %q, err %v", out, want, err)
 		}
 	}
+	root := filepath.Join(dir, "consumer-auto-mode")
+	pending := filepath.Join(root, "pending")
+	approvals := filepath.Join(root, "approvals")
+	events := []string{"pre-tool-use", "post-tool-use", "subagent-start", "subagent-stop"}
+	for _, path := range []string{pending, approvals} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, event := range events {
+		run(event, "")
+	}
+	if err := os.Remove(approvals); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("BUILD", "fail")
 	cfg := filepath.Join(dir, "config")
 	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
-	run("")
+	run("permission-denied", "")
 	writeSettings(t, filepath.Join(cfg, "plugins/synced/.account/example~g2/consumer-auto-mode/settings.json"), `{"autoMode":{"allow":["test"]}}`)
 	t.Setenv(prefix+"FILE", filepath.Join(dir, "missing"))
-	run("")
+	run("permission-denied", "")
 	if _, err := os.Stat(filepath.Join(dir, "attempts")); !os.IsNotExist(err) {
 		t.Error("download without settings")
 	}
 	t.Setenv(prefix+"FILE", "")
-	run("")
-	run("")
+	run("permission-denied", "")
+	run("permission-denied", "")
 	attempts, err := os.ReadFile(filepath.Join(dir, "attempts"))
 	if err != nil || string(attempts) != "download\nbuild\n" {
 		t.Errorf("attempts %q, err %v", attempts, err)
@@ -70,7 +85,30 @@ printf '%s\n' '#!/bin/sh' 'echo "{}"' > "$2"`,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	run("{}\n")
+	run("permission-denied", "{}\n")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	run("{}\n")
+	run("permission-denied", "{}\n")
+	run("pre-tool-use", "{}\n")
+	run("post-tool-use", "")
+	run("subagent-start", "{}\n")
+	run("subagent-stop", "{}\n")
+	if err := os.Remove(pending); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		run(event, "")
+	}
+	if err := os.Mkdir(approvals, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run("pre-tool-use", "{}\n")
+	run("post-tool-use", "{}\n")
+	run("subagent-start", "")
+	run("subagent-stop", "")
+	run("unknown", "")
+	t.Setenv("CLAUDE_CODE_REMOTE", "")
+	t.Setenv(prefix+"ALWAYS", "")
+	run("permission-denied", "")
+	t.Setenv(prefix+"ALWAYS", "1")
+	run("permission-denied", "{}\n")
 }
